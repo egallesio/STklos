@@ -23,7 +23,7 @@
 
 #-======================================================================
 
-SUBDIRS=160 274
+SUBDIRS=160 172 274
 
 COMP ?= ../../utils/tmpcomp
 STKLOS_BINARY ?= ../../src/stklos
@@ -122,6 +122,7 @@ SRC_STK   = 0.stk   \
             162.stk \
             169.stk \
             171.stk \
+            172.stk \
             173.stk \
             174.stk \
             176.stk \
@@ -256,6 +257,7 @@ SRC_OSTK =  0.ostk   \
             162.ostk \
             169.ostk \
             171.ostk \
+            172.ostk \
             173.ostk \
             174.ostk \
             176.ostk \
