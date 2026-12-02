@@ -318,6 +318,11 @@
     ;; 275 URIs and IRIs
     ;; 276 Type-specific Flonum Libraries
     (277 "Cyclic ports" (cyclic-port))
+    ;; 278 Supplemental Numerics
+    ;; 279 In(tro)spection Protocol
+    ;; 280 Monas
+    ;; 281 Bytevector Utilities
+    (282 "Additional R7RS (Type) Predicates")
     ))
 
 ;; ;; Some shortcuts to add to the SRFI-features which permit to load seveal file
