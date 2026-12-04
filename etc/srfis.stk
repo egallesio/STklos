@@ -333,6 +333,18 @@
 ;;     ;; (generators "srfi-158" "srfi-190")
 ;;   ))
 
+
+
+;; When a SRFI defines libraries such as (srfi N sub), it should be
+;; implemented in a file called "srfi/N/sub.stk". This can be tedious, and in
+;; some cases it could be easier to define everything in a unique file
+;; "srfi/N.stk".  The folowing variable permits to declare a library name and
+;; the file in which it is implemented.
+(define *internal-srfi*
+  '(("srfi/282/environment" . "srfi/282") ; (srfi 292 environment) is in srfi/282.stk
+    ("srfi/282/parameter"   . "srfi/282")))
+
+
 ;; ----------------------------------------------------------------------
 
 ;; A struct to ease srfi information manipulations
