@@ -40,7 +40,7 @@
 ;;;;;; EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
 ;;;;;; MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
 ;;;;;; NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
-;;;;;; LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+;;;;;; LIABLE FOR ANY CLAIM,2 DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 ;;;;;; OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 ;;;;;; WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ;;;;
@@ -49,20 +49,24 @@
 ;;;;
 
 
-;; lib/srfi/282/environment.stk
+;; (srfi 282 environment) library
 (define-module srfi/282/environment
   (import (only SCHEME environment?))
   (export environment?))
 
-;; lib/srfi/282/parameter.stk
+;; (srfi 282 parameter) library
 (define-module srfi/282/parameter
   (import (only SCHEME parameter?))
   (export parameter?))
 
+;; (srfi 282) library
 (define-module srfi/282
   (import (srfi 282 environment)
           (srfi 282 parameter))
   (export environment?
           parameter?))
 
+
+(provide "srfi/282/environment") ;; Not really necessary (useful if provided? is used)
+(provide "srfi/282/parameter")   ;; ditto
 (provide "srfi/282")
