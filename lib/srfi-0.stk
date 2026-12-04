@@ -180,6 +180,9 @@ doc>
 ;; ;; Make the A-list of SRFIs accessible from C
 (%set-srfi-list! %srfi-feature-list)
 
+;; Add the SRFIs implemented in a parent SRFI
+(%special-requires %srfis-in-srfi)
+
 ) ;; End of module SRFI-0
 
 

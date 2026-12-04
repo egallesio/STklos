@@ -1,0 +1,9 @@
+
+
+(let ((env? (in-module srfi/282/environment environment?))
+      (par? (in-module srfi/282/parameter   parameter?))
+      (something (make-parameter 10)))
+  (test "srfi-282-parameter.1" #t (par? something))
+  (test "srfi-282-parameter.2" #f (par? 10))
+  (test "srfi-282-environment.1" #t (env? (scheme-report-environment 5)))
+  (test "srfi-282-environment.2" #f (env? 10)))

@@ -36,6 +36,7 @@
         %guess-pathname
         %stklos-conf-dir
         %stklos-conf-file
+        %special-requires
         %try-load-conditions
         %do-include
         %require)
@@ -62,6 +63,14 @@
 
 (define (%stklos-conf-file name)
   (make-path (%stklos-conf-dir) name))
+
+
+;; %special-requires is used by require/provide, when importing module
+;; XX which is implemented in file "YY.stk". In this case, we must have
+;; a line ("XX" . "YY") in %special-requires
+;;
+;; Useful to implement library (srfi N xx) in file "srfi/N.stk"
+(define %special-requires (make-parameter '()))
 
 #|
 <doc EXT build-path-from-shell-variable
@@ -272,7 +281,7 @@ doc>
     (error '%guess-pathname "path must be a string (it was ~s)" fn))
 
   (if (regexp-match "^\.?\.?/" fn)
-      ;; fn starts with "./" "../" "/" 
+      ;; fn starts with "./" "../" "/"
       (or (try fn)         ;                    ;; Try to load file as given by user
           (try-load-with-suffixes fn suffixes)) ;; Try to add a suffix
       ;; Not a file which starts with './' '../' or '/'. Use the path
@@ -453,11 +462,12 @@ doc>
   (let ((spec (%normalize-require-provide 'provided? what)))
     (and (member spec (provided-list)) #t)))
 
-
 (define (require/provide what)
-  (let ((spec (%normalize-require-provide 'require/provide what)))
+  (let* ((spec (%normalize-require-provide 'require/provide what))
+         (real (let ((f (assoc spec (%special-requires))))
+                 (if f (cdr f) spec))))
     (unless (member spec (provided-list))
-      (%load spec (load-path) (load-suffixes) #f)
+      (%load real (load-path) (load-suffixes) #f)
       (provided-list (cons spec (provided-list))))
     spec))
 

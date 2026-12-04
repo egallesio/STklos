@@ -83,6 +83,10 @@
     ;; Generate the list of features
     (printf "(define %srfi-feature-list '(\n")
     (for-each (lambda(x) (printf "  ~S\n" x)) lst)
+    (printf "))\n\n\n")
+
+    (printf "(define %srfis-in-srfi '(\n")
+    (for-each (lambda(x) (printf "  ~S\n" x)) *internal-srfi*)
     (printf "))\n;;; ***EOF***\n")))
 
 (define (main args)
