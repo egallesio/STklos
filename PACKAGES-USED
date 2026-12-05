@@ -25,9 +25,9 @@ GC: The Boehm's conservative garbage collector for C and C++
 
 PCRE2: Perl-Compatible Regular Expression library
 ================================================
-    - Version: 10.47
+    - Version: 10.49
     - License: BSD
-    - Home: http://www.pcre.org/
+    - Home: https://www.pcre.org/
 
 
 libffi - a portable foreign function interface library
