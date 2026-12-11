@@ -250,6 +250,7 @@ doc>
 ; Try to guess the full pathname of a scheme file using *load-path* and
 ; *load-suffix*
 ;=============================================================================
+(define *start-with-path-indication* (string->regexp  "^\\.?\\.?/"))
 
 (define (%guess-pathname fn paths suffixes)
 
@@ -280,7 +281,7 @@ doc>
   (unless (string? fn)
     (error '%guess-pathname "path must be a string (it was ~s)" fn))
 
-  (if (regexp-match "^\\.?\\.?/" fn)
+  (if (regexp-match *start-with-path-indication* fn)
       ;; fn starts with "./" "../" "/"
       (or (try fn)         ;                    ;; Try to load file as given by user
           (try-load-with-suffixes fn suffixes)) ;; Try to add a suffix
@@ -403,14 +404,16 @@ doc>
 (define-parameter warning-when-not-provided #t)  ;; FIXME: document it
 (define-parameter provided-list '())             ;; the list of provided files
 
-(define (%normalize-require-provide who spec)
-  ;; Verify that spec is a string
-  (unless  (string? spec) (error who "bad string ~S" spec))
-  ;; If it is of the form "srfi-NNN", replace it by "srfi/NNN"
-  (let ((match (regexp-match"^srfi-([1-9][0-9]*)$" spec)))  ;; Not SRFI 0
-    (if match
-        (format "srfi/~a" (cadr match))
-        spec)))
+(define %normalize-require-provide
+  (let ((srfi-regexp (string->regexp "^srfi-([1-9][0-9]*)$")))
+    (lambda (who spec)
+      ;; Verify that spec is a string
+      (unless  (string? spec) (error who "bad string ~S" spec))
+      ;; If it is of the form "srfi-NNN", replace it by "srfi/NNN"
+      (let ((match (regexp-match srfi-regexp spec)))  ;; Not SRFI 0
+        (if match
+            (format "srfi/~a" (cadr match))
+            spec)))))
 
 #|
 <doc EXT require provide require/provide provided?
