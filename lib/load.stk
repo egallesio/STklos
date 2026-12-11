@@ -280,7 +280,7 @@ doc>
   (unless (string? fn)
     (error '%guess-pathname "path must be a string (it was ~s)" fn))
 
-  (if (regexp-match "^\.?\.?/" fn)
+  (if (regexp-match "^\\.?\\.?/" fn)
       ;; fn starts with "./" "../" "/"
       (or (try fn)         ;                    ;; Try to load file as given by user
           (try-load-with-suffixes fn suffixes)) ;; Try to add a suffix
