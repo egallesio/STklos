@@ -211,7 +211,7 @@
     (169 "Underscores in numbers" () #t)
     (170 "POSIX API" (posix))
     (171 "Transducers" (transducers))
-    ;; 172  Two Safer Subsets of R7RS
+    (172  "Two Safer Subsets of R7RS")
     (173 "Hooks" (hooks))
     (174 "POSIX Timespecs" (posix-timespecs))
     (175 "ASCII character library" (ascii))
