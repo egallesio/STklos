@@ -1,7 +1,7 @@
 ;;;;
 ;;;; c o m p i l e r . s t k                    -- STklos Compiler
 ;;;;
-;;;; Copyright © 2000-2024 Erick Gallesio <eg@stklos.net>
+;;;; Copyright © 2000-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -33,15 +33,13 @@
           %compiler-new-label
           %macro-expand
 
-          ;; FIXME
           compiler-current-module
+          compiler-current-port
           when-compile
           when-load-and-compile
+          %in-scheme
           %syntax-error
           %compile-time-define)
-
-
-(define *compiler-port* #f)
 
 ;; ----------------------------------------------------------------------
 ;;  Define the inlining tables
@@ -61,7 +59,7 @@
 (define *inline-general*          '(=    <    <=    >    >=
                                     fx=? fx<? fx<=? fx>? fx>=?
                                     fx=  fx<  fx<= fx> fx>= ;FIXME should be deleted
-                                    cons car cdr null? list
+                                    cons car cdr null? pair? list
                                     not
                                     vector-ref vector-set!
                                     string-ref string-set!
@@ -94,7 +92,7 @@
 (define *compiling-file*        #f)  ;; is #t when we are compiling a file
 
 (define *scmmod*                (find-module 'SCHEME))
-
+(define *stklosmod*             (find-module 'STklos))
 
 (include "peephole.stk")
 (include "assembler.stk")
@@ -106,13 +104,13 @@
 ;; ----------------------------------------------------------------------
 ;; Debbugging support
 ;; ----------------------------------------------------------------------
-;;= (export %compiler-debug)
-;;=
-;;= (define %compiler-debug (make-parameter #f))
-;;=
-;;= (define (dprintf . args)
-;;=   (when  (%compiler-debug) (apply eprintf args)))
-;;=
+(export %compiler-debug dprintf)
+
+(define %compiler-debug (make-parameter #f))
+
+(define (dprintf . args)
+  (when  (%compiler-debug) (apply %debug args)))
+
 
 ; ======================================================================
 ;
@@ -131,26 +129,25 @@
 (define (find-symbol-in-env symb env)
   (let Loop ((env env))
     (cond
-     ((not env)                       #f)
+     ((or (not env) (module? env))    #f)
      ((memq symb (scope-locals  env)) symb)
      ((assq symb (scope-mlocals env)) => cdr)
      (else                            (Loop (scope-parent env))))))
 
-;;// FIXME:
-;;//;; Temporary function for bootstraping the environment representation
-;;//(define (%list->scope lst)
-;;//  (if (null? lst)
-;;//      #f
-;;//      (make-scope (car lst) '() (%list->scope (cdr lst)))))
-;;//
-;;//;; Temporary function for bootstraping the environment representation
-;;//(define (%scope->list sc)
-;;//  (if (not sc)
-;;//      '()
-;;//      (cons (scope-locals sc)
-;;//            (%scope->list (scope-parent sc)))))
-;;//
 
+(define (scope->list env)
+  (if env
+      (cons (list (scope-locals env) (scope-mlocals env))
+            (scope->list (scope-parent env)))
+      '()))
+
+(define (list->scope lst)
+  (if (pair? lst)
+      (let ((top (car lst)))
+        (make-scope (car top)
+                    (cadr top)
+                    (list->scope (cdr lst))))
+      #f))
 
 (define (%debug-scope env)     ;; FIXME:
   (%debug "***SCOPE*** ~S\n" env)
@@ -181,15 +178,29 @@
 (define (find-syntax-in-env symb env)
   (and (symbol? symb)
        (let ((val (find-symbol-in-env symb env)))         ; local macro?
-         (if (%syntax? val)
-             val
+         (if val
+             ;; Symbol was found (but it can also be a non syntax -- a simple local)
+             (and (%syntax? val) val)
+             ;; symbol was not found try to see if it is a global macroo
              (let ((val (symbol-value* symb               ; global macro?
                                        (compiler-current-module)
                                        #f)))
-               (and (%syntax? val)
-                    val))))))
+               (and (%syntax? val) val))))))
+
 
 (define (%macro-expand form env)
+  (define (hdlr c)
+    (cond
+     ((eq? c #:find-clause-error)
+      ;; Error while expanding a syntax-rules clause
+      (syntax-error "no matching clause. Call was ~S" form))
+     ((and (condition? c) (condition-has-type? c &error-message))
+      ;; replace error by syntax-error in case we compile a file
+      (syntax-error "~A. Call was ~S" (struct-ref c 'message) form))
+     (else
+      ;; just raise the error
+      (raise c))))
+
   (let ((map-expander (lambda (form)
                         (map* (lambda (x) (%macro-expand x env)) form))))
     (cond
@@ -197,11 +208,10 @@
      ((not (symbol? (car form)))  (map-expander form))
      (else  (let* ((name (car form))
                    (val  (find-syntax-in-env name env)))
-              (if (or (eq?  name 'quote) (eq? name 'quasiquote))
-                  form
-                  (if (and (symbol? name) (%syntax? val))
-                      (apply (%syntax-expander val) (cdr form))
-                      (map-expander form))))))))
+              (if (and (symbol? name) (%syntax? val))
+                  (with-handler hdlr
+                                (apply (%syntax-expander val) (cdr form)))
+                  (map-expander form)))))))
 
 ;; ======================================================================
 
@@ -212,6 +222,7 @@
     (add-file-module-list! new)
     new))
 
+(define-parameter compiler-current-port #f)
 
 
 
@@ -311,7 +322,7 @@
  * constant vectors. This is not necessary with STklos.
 doc>
 |#
-(define (compile-quote expr env tail?)
+(define (compile-%%quote expr env tail?)
   (if (= (length expr) 2)
       (compile-constant (cadr expr) env tail?)
       (compiler-error 'quote expr "bad usage in ~S" expr)))
@@ -337,7 +348,7 @@ doc>
        (set! *forward-globals* (cons (cons symbol epair) *forward-globals*)))
       ((compiler:warn-use-undefined)
        (compiler-warn-undef symbol epair)
-       (register-new-global! symbol)))))        ; to avoid multiple warnings
+       (%register-new-global! symbol)))))        ; to avoid multiple warnings
 
 
 (define (compiler-show-undefined-symbols)
@@ -346,7 +357,7 @@ doc>
                     (where  (cdr x)))
                 (unless (known-var? symbol)
                   (compiler-warn-undef symbol where)
-                  (register-new-global! symbol)))) ;; to avoid multiple warnings
+                  (%register-new-global! symbol)))) ;; to avoid multiple warnings
             (reverse *forward-globals*))
   (set! *forward-globals* '()))
 
@@ -357,13 +368,14 @@ doc>
       (let ((bind (cadr l))
             (body (cddr l)))
         (if (pair? bind)
-            (define->lambda `(define ,(car bind) (lambda ,(cdr bind) ,@body)))
+            (define->lambda `(#%define ,(car bind) (lambda ,(cdr bind) ,@body)))
             l))
       (begin
         (compiler-error 'define l "ill formed definition ~S" l)
         l)))
 
-(define (compile-define args env tail?)
+
+(define (compile-%%define args env tail?)
   (let* ((l   (define->lambda args))
          (who (cadr l)))
     (if (not (= (length l) 3))
@@ -371,11 +383,12 @@ doc>
         (if (not env)
             (if (symbol? who)
                 (begin
-                  (register-new-global! who)
+                  (%register-new-global! who)
                   (compile (caddr l) #f args #f)
                   (emit 'DEFINE-SYMBOL (fetch-constant who)))
                 (compiler-error 'define args "bad variable name ~S" who))
-            (compiler-error 'define args "internal define forbidden here ~S" args)))))
+            (compiler-error 'define args "internal define forbidden here ~S"
+                            args)))))
 
 
 ;;;;
@@ -422,7 +435,7 @@ doc>
 
   (let loop ((lev 0) (env env))
     ;; lev denotes the number of frames between the searched variable location
-    ;; and the current frame. Note that the extra levels introduced by %let-syntax
+    ;; and the current frame. Note that the extra levels introduced by %%let-syntax
     ;; don't result in a frame in the stack.
     (if (not env)
         ;; name is a global variable
@@ -460,19 +473,19 @@ doc>
 (define (compile-reference name env epair tail?)
   (compile-access name env epair #t))
 
-;; compile-set! will just call compile-access, and when doing so, will
+;; compile-%%set! will just call compile-access, and when doing so, will
 ;; set the 'ref' argument to #f. The 'ref' argument to compile-access
 ;; means "this is just a reference, not an assignment".
-;; Before calling compile-access, compile-set! will check the syntax
+;; Before calling compile-access, compile-%%set! will check the syntax
 ;; for set! and also extract the variable name.
 ;;
-;;     (compile-set! '(set! a (+ 2 b)))
+;;     (compile-%%set! '(set! a (+ 2 b)))
 ;;      will make these two calls:
 ;;        (compile '(+ 2 b) env '(set! a + 2 b) #f)
 ;;        (compile-access 'a env '(set! a + 2 b) #f)
 ;;
 ;; The extended set! is treated separately.
-(define (compile-set! args env tail?)
+(define (compile-%%set! args env tail?)
   (let ((len (length (cdr args))))
     (if (= len 2)
         (let ((var (cadr args))
@@ -492,35 +505,40 @@ doc>
 ;;;; IF
 ;;;;
 ;;
-;; (if cond expr1 expr2) =>
-;;    [ cond ]       * tail? = #f
-;;    JUMP-FALSE L1
-;;    [ expr1 ]
-;;    GOTO L2
-;;    L1:
-;;    [ expr2 ] -or- IM-VOID
-;;    L2:
-(define (compile-if args env tail?)
-  (let ((len (length (cdr args)))
-        (l1  (new-label))
-        (l2  (new-label)))
-    (if (<= 2 len 3)
-        (begin
-          (compile (cadr args) env args #f)
-          (emit 'JUMP-FALSE l1)
-          (compile (caddr args) env args tail?)
-          (emit 'GOTO l2)
-          (emit-label l1)
-          (if (= len 3)
-              (compile (cadddr args) env args tail?)
-              (emit 'IM-VOID))
-          (emit-label l2))
-        (compiler-error 'if args "bad syntax in ~S" args))))
+;; (if cond expr1 expr2) =>                | (if cond expr1) =>
+;;    [ cond ]       * tail? = #f          |     [ cond ]       * tail? = #f
+;;    JUMP-FALSE L1                        |     JUMP-FALSE-V L1
+;;    [ expr1 ]                            |     [ expr1 ]
+;;    GOTO L2                              |     L1:
+;;    L1:                                  |
+;;    [ expr2 ]                            | JUMP-FALSE-V: jump if val is #f and
+;;    L2:                                  | set val to #void
+(define (compile-%%if args env tail?)
+  (case (length (cdr args))
+    ((2)                            ;; if without else
+     (let ((l1 (new-label)))
+       (compile (cadr args) env args #f)
+       (emit 'JUMP-FALSE-V l1)
+       (compile (caddr args) env args tail?)
+       (emit-label l1)))
+    ((3)                             if with a else
+     (let ((l1 (new-label))
+           (l2 (new-label)))
+       (compile (cadr args) env args #f)
+       (emit 'JUMP-FALSE l1)
+       (compile (caddr args) env args tail?)
+       (emit 'GOTO l2)
+       (emit-label l1)
+       (compile (cadddr args) env args tail?)
+       (emit-label l2)))
+    (else
+     (compiler-error 'if args "bad syntax in ~S" args))))
+
 
 ;;
 ;; DEFINE-MACRO
 ;;
-(define (compile-define-macro e env tail?)
+(define (compile-%%define-macro e env tail?)
   (if (not env)
       ;; We have a global macro
       (let ((l (define->lambda e)))
@@ -530,12 +548,12 @@ doc>
                  (proc     (caddr l))
                  (mod      (compiler-current-module)))
             (if (symbol? name)
-                (let ((obj `( (%%in-scheme '%make-syntax) ',name
+                (let ((obj `( (#%in-scheme '%make-syntax) ',name
                                                           ',proc
                                                           ,proc
                                                           ',(module-name mod))))
                   ;; produce code for defining the macro
-                  (register-new-global! name)
+                  (%register-new-global! name)
                   (compile obj #f env #f)
                   (emit 'DEFINE-SYMBOL (fetch-constant name))
                   ;; register the macro, so that the compiler expand macro calls
@@ -565,7 +583,7 @@ doc>
  * @end lisp
 doc>
 |#
-(define (compile-and args env tail?)
+(define (compile-%%and args env tail?)
   (if (null? (cdr args))
       ;; Case (and) ==> #t
       (emit 'IM-TRUE)
@@ -607,7 +625,7 @@ doc>
  * @end lisp
 doc>
 |#
-(define (compile-or args env tail?)
+(define (compile-%%or args env tail?)
   ;; General case
   ;; code for (or x1 x2 .. xn) is
   ;;      x1; jump-true l1; x2; jump-true l1; ... ; im-false; L1:
@@ -624,7 +642,7 @@ doc>
 ;;;;
 ;;;; BEGIN
 ;;;;
-(define (compile-begin args env tail?)
+(define (compile-%%begin args env tail?)
   (let ((len (length (cdr args))))
     (case len
       ((0) ;; Body without form
@@ -716,11 +734,11 @@ doc>
                    (else
                       (car l)))))
         (cond
-          ((and (pair? cur) (eq? (car cur) 'begin))
+          ((and (pair? cur) (memq (car cur) `(#%begin begin)))
             ;; Delete useless begin
             (Loop (append (cdr cur) (cdr l))
                   defs))
-        ((and (pair? cur) (eq? (car cur) 'define))
+        ((and (pair? cur) (memq (car cur) `(#%define define)))
            ;; This is an internal define
            (Loop (cdr l) (cons (cdr (define->lambda cur)) defs)))
         (else
@@ -1006,7 +1024,7 @@ doc>
       (compiler-error 'lambda el "bad definition ~S" el)))
 
 
-(define (compile-lambda args env tail?)
+(define (compile-%%lambda args env tail?)
   (let* ((r5rs-lambda (extended-lambda->lambda args))
          (formals     (cadr r5rs-lambda))
          (body        (cddr r5rs-lambda))
@@ -1062,17 +1080,15 @@ doc>
   (emit (if tail? 'TAIL-INVOKE 'INVOKE)
         (length actuals)))
 
-(define can-be-inlined?
-  (let ((STklos (find-module 'STklos)))
-    (lambda (fct env . alist)
-      (let* ((table (if (null? alist) *inline-table* (car alist)))
-             (found (memq fct table)))
-        (if (and found
-                 (not (find-symbol-in-env fct env)))
-            (let ((f (symbol-value fct *scmmod*)))
-              (and f (eq? f (symbol-value* fct STklos))))
-            (and (null? alist)                     ; if alist was passed, it was
-                 (memq fct *always-inlined*))))))) ; a request for THAT alist only
+(define (can-be-inlined? fct env . alist)
+  (let* ((table (if (null? alist) *inline-table* (car alist)))
+         (found (memq fct table)))
+    (if (and found
+             (not (find-symbol-in-env fct env)))
+        (eq? (symbol-value fct *scmmod*)        ; value in STklos is identical
+             (symbol-value* fct *stklosmod*))   ; to the one in SCHEME
+        (and (null? alist)                      ; if alist was passed, it was
+             (memq fct *always-inlined*)))))    ; a request for THAT alist only
 
 ;; maybe-fold-constant takes the current environment, a list of
 ;; arguments and tries to math-fold them into constants.
@@ -1095,8 +1111,8 @@ doc>
       (let ((new-args (map (lambda (f) (maybe-fold-constant env f)) (cdr args))))
         (if (every number? new-args)
             (with-handler (lambda (_) args)
-             (apply (symbol-value (car args) *scmmod*)
-                    (map (lambda (f) (maybe-fold-constant env f)) new-args)))
+               (apply (symbol-value (car args) *scmmod*)
+                      (map (lambda (f) (maybe-fold-constant env f)) new-args)))
             (cons (car args) new-args)))
       args))
 
@@ -1111,12 +1127,14 @@ doc>
         (non-nums (filter (lambda (x) (not (number? x))) args)))
     (if (null? nums)
         args
-        (let ((num
-               (let loop ((n (car nums)) (nums (cdr nums)))
-                 (if (not (null? nums))
-                     (loop (fct n (car nums)) (cdr nums))
-                     n))))
-          (cons num non-nums)))))
+        (with-handler
+             (lambda (_) args)
+             (let ((num
+                    (let loop ((n (car nums)) (nums (cdr nums)))
+                      (if (not (null? nums))
+                          (loop (fct n (car nums)) (cdr nums))
+                          n))))
+               (cons num non-nums))))))
 
 
 
@@ -1247,9 +1265,9 @@ doc>
               ((2)  (let ((a (car actuals))
                           (b (cadr actuals)))
                       (if (small-integer-constant? a)
-                          (oper2 'IN-SINT-MUL2 b a))
-                      (comp2 'IN-MUL2)))
-              (else (compile-normal-call fct actuals len env epair #f))))
+                          (oper2 'IN-SINT-MUL2 b a)
+                          (comp2 'IN-MUL2))))
+               (else (compile-normal-call fct actuals len env epair #f))))
       ((/)    (case len
                 ((0)   (compiler-error '/ epair "needs at least one argument"))
                 ((1)   (if (number? (car actuals))
@@ -1259,7 +1277,9 @@ doc>
                             (b (cadr actuals)))
                         (cond
                          ((and (number? a) (number? b))
-                          (compile-constant (/ a b) env tail?))
+                          (if (eq? b 0)
+                              (compiler-error '/ epair "division by zero")
+                              (compile-constant (/ a b) env tail?)))
                          ((small-integer-constant? b)
                           (oper2 'IN-SINT-DIV2 a b))
                          (else
@@ -1270,12 +1290,15 @@ doc>
          ((2) (let ((a (car actuals))
                     (b (cadr actuals)))
                 (cond
+                 ((and (eq? fct 'fxquotient) (eq? b 0))
+                  (compiler-error 'fxquotient epair "division by 0"))
                  ((and (fixnum? a) (fixnum? b))
                   (compile-constant (case fct
                                       ((fx+) (fx+ a b))
                                       ((fx-) (fx- a b))
                                       ((fx*) (fx* a b))
-                                      (else  (fxquotient a b)))
+                                      (else
+                                       (fxquotient a b)))
                                     env
                                     tail?))
                  ((and (small-integer-constant? a)
@@ -1338,8 +1361,10 @@ doc>
       ((cdr)    (comp1 'IN-CDR))
       ((null?)  (comp1 'IN-NULLP))
       ((not)    (comp1 'IN-NOT))
-      ((list)   (compile-args actuals env)
-       (emit 'IN-LIST len))
+      ((pair?)  (comp1 'IN-PAIRP))
+      
+      ((list)           (compile-args actuals env)
+                        (emit 'IN-LIST len))
       ((vector-ref)     (comp2 'IN-VREF))
       ((vector-set!)    (comp3 'IN-VSET))
       ((string-ref)     (comp2 'IN-SREF))
@@ -1409,7 +1434,7 @@ doc>
          (arity   (compute-arity formals)))
     (if (or (= arity len)
             (and (negative? arity) (>= len (- (- arity) 1))))
-        (if (zero? len)
+        (if (and (zero? len) (zero? arity))
             ;; ([lambda () ...]) or (let() ...)
             ;; ==> (begin ...)
             ;; NOTE: compile-body takes care of internal defines
@@ -1434,8 +1459,7 @@ doc>
   (let* ((fct     (car args))
          (actuals (cdr args))
          (len     (length actuals)))
-    (if (and (pair? fct) (or (eq? (car fct) 'lambda)
-                          (eq? (car fct) '|λ|)))
+    (if (and (pair? fct) (memq (car fct) '(lambda |λ| #%lambda)))
         ;; fct is (lambda (...) ...)
         ;;    if fct is not an epair, it is probably because it has been
         ;;    built programmatically. Anyway its body is probably an epair
@@ -1489,7 +1513,7 @@ doc>
 ;; LETREC
 ;;
 
-(define (compile-letrec args env tail?)
+(define (compile-%%letrec args env tail?)
   (let ((len (length args)))
     (if (< len 3)
         (compiler-error 'letrec args "ill formed letrec ~S" args)
@@ -1523,7 +1547,7 @@ doc>
                  tail?))))
 
 
-(define (compile-let args env tail?)
+(define (compile-%%let args env tail?)
   (let ((len (length args)))
     (if (< len 3)
         (compiler-error 'let args "ill formed let ~S" args)
@@ -1541,9 +1565,9 @@ doc>
 ;; LET*
 ;;
 
-;; Here is a simple version (inefficient) of compile-let*
+;; Here is a simple version (inefficient) of compile-%%let*
 ;;
-;;    (define (compile-let* args env tail?)
+;;    (define (compile-%%let* args env tail?)
 ;;      (let ((len (length args)))
 ;;        (if (< len 3)
 ;;      (compiler-error 'let* args "ill formed let* ~S" args)
@@ -1558,7 +1582,7 @@ doc>
 ;;                   env args tail?))))))
 ;;
 
-(define (compile-let* args env tail?)
+(define (compile-%%let* args env tail?)
   ;; This is a little bit tricky
   ;; We have something like
   ;; (let ((a E1) (b E2)) ...) =>
@@ -1581,7 +1605,7 @@ doc>
               (body     (cddr args)))
           (when (check-let-bindings 'let* bindings #f)
             (if (<= (length bindings) 1)
-                (compile-let `(let ,bindings ,@body) env tail?)
+                (compile-%%let `(let ,bindings ,@body) env tail?)
                 (begin
                   (emit (if tail? 'ENTER-TAIL-LET-STAR 'ENTER-LET-STAR)
                         (length bindings))
@@ -1604,7 +1628,7 @@ doc>
 ;;
 ;; COND
 ;;
-(define (rewrite-cond-clauses c)
+(define (rewrite-cond-clauses c env)
   (cond
    ((null? c)                 (void))
    ((not (pair? (car c)))     (compiler-error 'cond c "invalid clause ~S" (car c)))
@@ -1614,13 +1638,13 @@ doc>
                                                    c
                                                    "else not in last clause ~S"
                                                    c)))
-   ((and (pair? (cdar c)) (eq? (cadar c) '=>))
+   ((and (pair? (cdar c)) (eq? (cadar c) '=>) (not (find-symbol-in-env '=> env)))
                               (if (and (list? (car c)) (= (length (car c)) 3))
                                   (let ((test-var (gensym)))
                                     `(let ((,test-var ,(caar c)))
                                        (if ,test-var
                                            (,(caddar c) ,test-var)
-                                           ,(rewrite-cond-clauses (cdr c)))))
+                                           ,(rewrite-cond-clauses (cdr c) env))))
                                   (compiler-error 'cond
                                                    c
                                                    "bad '=>' clause syntax ~S"
@@ -1628,13 +1652,13 @@ doc>
    ((null? (cdar c))          (let ((test-var (gensym)))
                                 `(let ((,test-var ,(caar c)))
                                    (or ,test-var
-                                       ,(rewrite-cond-clauses (cdr c))))))
+                                       ,(rewrite-cond-clauses (cdr c) env)))))
    (else                      `(if ,(caar c)
                                    (begin ,@(cdar c))
-                                   ,(rewrite-cond-clauses (cdr c))))))
+                                   ,(rewrite-cond-clauses (cdr c) env)))))
 
-(define (compile-cond e env tail?)
-  (let ((new-form (rewrite-cond-clauses (cdr e))))
+(define (compile-%%cond e env tail?)
+  (let ((new-form (rewrite-cond-clauses (cdr e) env)))
     (compile new-form env e tail?)))
 
 ;;
@@ -1705,7 +1729,7 @@ doc>
                                    `((memv ,key ',case) ,@exprs))))))))
                 clauses)))
 
-(define (compile-case e env tail?)
+(define (compile-%%case e env tail?)
   (if (> (length e) 2)
       (let* ((key     (cadr e))
              (clauses (cddr e))
@@ -1754,7 +1778,7 @@ doc>
        (,loop-name ,@(map cadr inits)))))
 
 
-(define (compile-do e env tail?)
+(define (compile-%%do e env tail?)
   (if (>= (length e) 3)
       (compile (rewrite-do (cadr e) (caddr e) (cdddr e))
                env
@@ -1763,54 +1787,9 @@ doc>
       (compiler-error 'do e "bad syntax")))
 
 ;;
-;; QUASIQUOTE
-;;
-
-(define (backquotify e level)
-  (cond
-    ((pair? e)
-       (cond
-         ((eq? (car e) 'quasiquote)
-               (list 'list ''quasiquote
-                     (backquotify (cadr e) (+ level 1))))
-         ((eq? (car e) 'unquote)
-               (if (<= level 0)
-                   (cadr e)
-                   (list 'list ''unquote
-                         (backquotify (cadr e) (- level 1)))))
-         ((eq? (car e) 'unquote-splicing)
-              (if (<= level 0)
-                  (list 'cons
-                        (backquotify (car e) level)
-                        (backquotify (cdr e) level))
-                  (list 'list ''unquote-splicing
-                        (backquotify (cadr e) (- level 1)))))
-         ((and (<= level 0) (pair? (car e)) (eq? (caar e) 'unquote-splicing))
-              (if (null? (cdr e))
-                  (cadar e)
-                  (list 'append (cadar e)
-                        (backquotify (cdr e) level))))
-         (else
-              (list 'cons
-                    (backquotify (car e) level)
-                    (backquotify (cdr e) level)))))
-    ((vector? e)
-       (list 'list->vector (backquotify (vector->list e) level)))
-    ((symbol? e)
-       (list 'quote e))
-    (else
-       e)))
-
-(define (compile-quasiquote e env tail?)
-  (if (= (length e) 2)
-      (compile (backquotify (cadr e) 0) env e tail?)
-      (compiler-error 'quasiquote e "bad syntax")))
-
-
-;;
 ;; WITH-HANDLER
 ;;
-(define (compile-with-handler e env tail?)
+(define (compile-%%with-handler e env tail?)
   (if (> (length e) 2)
       (let ((handler (cadr e))
             (body    (cddr e))
@@ -1826,49 +1805,56 @@ doc>
 ;;
 ;; INCLUDE
 ;;
-(define (%include-file name)
+(define (%include-file name  case-sensitive?)
   (let ((port (open-input-file name))
-        (old  *compiler-port*))
-    (with-handler (lambda (c) (set! *compiler-port* old) (raise c))
-                  (set! *compiler-port* port)
-
+        (old  (compiler-current-port)))
+    (with-handler (lambda (c) (set! (compiler-current-port) old) (raise c))
+                  (set! (compiler-current-port) port)
+                  (unless case-sensitive?
+                    (%port-case-sensitive-set! port #f))
                   (do ((expr (%read port) (%read port)))
                       ((eof-object? expr))
                     (compile expr #f expr #f))
 
-                  (set! *compiler-port* old))
+                  (set! (compiler-current-port) old))
     (close-port port)))
 
 
-(define (compile-include e env tail)
+(define (compile-%%include e env tail)
   (unless (every string? (cdr e))
     (compiler-error 'include e "bad include directive ~S" e))
-  (for-each %include-file (cdr e)))
+  (for-each (lambda (f) (%include-file f #t))
+            (cdr e)))
 
-(define (compile-include-ci e env tail)
+(define (compile-%%include-ci e env tail)
   (unless (every string? (cdr e))
     (compiler-error 'include-ci e "bad include directive ~S" e))
-  (parameterize ((read-case-sensitive #f))
-    (for-each %include-file (cdr e))))
+  (for-each (lambda (f) (%include-file f #f))
+            (cdr e)))
 
 
 ;; ======================================================================
+;; IN-SCHEME
 
 ;; Compiles access to a symbol in the SCHEME module, using a special
 ;; VM instruction INSCHEME:
 ;;
-;; (%%in-scheme x) =>
+;; (%in-scheme x) =>
 ;;    GLOBAL-REF           0
 ;;    INSCHEME
 ;;
 ;; Constants:
 ;; 0: x
-(define (compile-in-scheme e env tail)
+(define (compile-%%in-scheme e env tail)
   (if (= (length e) 2)
       (begin
         (compile (cadr e) env (cadr e) tail)
         (emit 'INSCHEME))
-      (compiler-error '%%in-scheme e "expected one argument")))
+      (compiler-error '%in-scheme e "expected one argument")))
+
+(define-macro (%in-scheme symbol)
+  `(#%in-scheme ,symbol))
+
 
 ;;;;======================================================================
 ;;;;
@@ -1893,12 +1879,35 @@ the R7RS form
 NOTE: Hopefully our implementation produce the SAME (incorrect) result for
 both forms.
 |#
-(define (compile-%let-syntax e env tail?)
+
+
+(define (compile-%%let-syntax e env tail?)
+  (define (verify-bindings bindings)
+    (let Loop ((lst  bindings)
+               (seen '()))
+      (unless (null? lst)
+        (let ((new (car lst)))
+          ;; verify that new
+          ;;    1. is a list of length two,
+          ;;    2. whose car is a symbol and
+          ;;    3. which has not been seen before
+          (unless (and  (list? new) (= (length new) 2))     ;; ①
+            (compiler-error 'let-syntax new "ill formed let-syntax binding ~S" new))
+          (unless (symbol? (car new))                       ;; ②
+            (compiler-error 'let-syntax new "bad symbol in let-syntax ~S" (car new)))
+          (when (memq (car new) seen)                       ;; ③
+            (compiler-error 'let-syntax new "duplicate symbol in let-syntax ~S"
+                            (car new)))
+          ;; verify next binding
+          (Loop (cdr lst) (cons (car new) seen))))))
+
   (let ((len (length e)))
     (if (< len  3)
-        (compiler-error '%let-syntax e "ill formed %let-syntax ~S" e)
+        (compiler-error 'let-syntax e "ill formed syntax ~S"
+                        `(let-syntax ,@(cdr e))) ; #%let-syntax => let-syntax in msg
         (let ((bindings (cadr e))
               (body     (cddr e)))
+          (verify-bindings bindings)
           (if (null? bindings)
               (compile-body body env body tail?)
               (let Loop ((bindings bindings)
@@ -1910,17 +1919,17 @@ both forms.
                                   body
                                   tail?)
                     ;; build a new macro environment for evaluating body
-                    (let ((new (car bindings)))
-                      (unless (and (list? new) (= (length new) 2))
-                        (compiler-error '%let-syntax new
-                                        "ill formed binding ~S" new))
-                      (let* ((name      (car new))
-                             (expander  (cadr new))
-                             (new-macro ( (%%in-scheme '%make-syntax)
-                                          name
-                                          expander
-                                          (eval expander)
-                                          #f))) ; #f =>  non global macro
+                    (let* ((new      (car bindings))
+                           (name     (car new))
+                           (expander (cadr new))
+                           (exp-val  (eval expander)))
+                      (unless (procedure? exp-val)
+                        (compiler-error 'let-syntax new "bad expander ~S" exp-val))
+                      (let ((new-macro ( [#%in-scheme '%make-syntax]
+                                         name
+                                         expander
+                                         exp-val
+                                         #f))) ; #f =>  non global macro
                         (Loop (cdr bindings)
                               (cons (cons name new-macro)
                                     new-env)))))))))))
@@ -1962,7 +1971,7 @@ both forms.
 (define (import-file-information infos)
   (when (pair? infos)
     ;; Register all the global symbols of the file
-    (for-each register-new-global! (key-get infos :globals '()))
+    (for-each %register-new-global! (key-get infos :globals '()))
 
     ;; Rebuild the expanders exported by the imported file.
     (for-each (lambda (x)
@@ -1990,7 +1999,15 @@ both forms.
                   (let ((exports (%module-exports module)))
                     (unless (member names exports)
                       (%module-exports-set! module (cons names exports))))))
-              (key-get infos :macros '()))))
+              (key-get infos :macros '()))
+
+    ;; Rebuild the read directive defined in the imported file
+    (for-each (lambda (x)
+                (let ((name (car x))
+                      (code (cdr x)))
+                  (%add-read-directive name
+                                       (eval code (compiler-current-module)))))
+              (key-get infos :read-dir '()))))
 
 
 (define (%grab-file-information str)
@@ -2000,7 +2017,7 @@ both forms.
 ;;;;
 ;;;; REQUIRE
 ;;;;
-(define (compile-require e env tail)
+(define (compile-%%require e env tail)
   ;; Require is not really special (it is in fact compiled as a normal call)
   ;; We just try to add the globals of the file to the list of known
   ;; globals. This is very empiric, but it avoids to add too much false
@@ -2010,14 +2027,13 @@ both forms.
              (boolean? (caddr e)))
     (let ((infos (find-file-information (cadr e) (caddr e) #f)))
       (import-file-information infos)))
-
-  (compile-normal-call (car e) (cdr e) (length e) env e tail))
-
+  ;; Compile a call to %require which is defined in load.stk
+  (compile-normal-call '%require (cdr e) (length e) env e tail))
 
 ;;;;
 ;;;; WHEN-COMPILE
 ;;;;
-(define (compile-when-compile e env tail)
+(define (compile-%%when-compile e env tail)
   (with-handler (lambda (c)
                   (eprintf "*** Exception on when-compile form of ~S\n" e)
                   (raise c))
@@ -2025,14 +2041,19 @@ both forms.
 
 (define-macro (when-compile . body)
   `(begin
-     (%%when-compile ,@body)
+     (#%when-compile ,@body)
      (void)))
 
 (define-macro (when-load-and-compile . body)
   `(begin
-     (%%when-compile ,@body)
+     (#%when-compile ,@body)
      ,@body
      (void)))
+
+
+;;;;
+;;;; LABEL and GOTO (generated by taglody construct)
+;;;;
 
 ;; The expression, 'e', is of the form '(%%label nnnn)',
 ;; where nnnn is an integer that describes this label.
@@ -2049,13 +2070,40 @@ both forms.
       (compiler-error '%%goto e "bad usage ~S" e)))
 
 
-(define (compile-%%source-pos e env tail)
-  (compile (if (%epair? e)
-               `(cons ,(%epair-file e) ,(%epair-line e))
-               #f)
-           '()
-           e
-           #f))
+;;(define (compile-%%source-pos e env tail)
+;;  (compile (if (%epair? e)
+;;               `(cons ,(%epair-file e) ,(%epair-line e))
+;;               #f)
+;;           '()
+;;           e
+;;           #f))
+
+
+;; A fast access to symbol-value (useful when the function symbol-value is
+;; not in the environment).
+(define (compile-%%symbol-value e env tail)
+  (if (= (length e)  3)
+     (begin
+       (compile (cadr e) env (cadr e) tail)
+       (emit 'PUSH)
+       (compile (caddr e) env (caddr e) tail)
+       (emit 'SYMBOL-VALUE))
+     (compiler-error '%%symbol-value e "bad usage ~S" e)))
+
+
+;;
+;; Capture the current-environment
+;;
+(define (compile-%%current-environment e env tail)
+  (if (= (length e) 1)
+      (let* ((lst  (scope->list env))
+             (e   `(%make-environment ',lst                  ;; static environment
+                                      (%dynamic-environment) ;; runtime environment
+                                      (compiler-current-module))))
+        (compile e env e #f))
+      (compiler-error '#%current-environment e "bad usage ~S" e)))
+
+
 
 ;;;;======================================================================
 ;;;;
@@ -2070,52 +2118,36 @@ both forms.
       (let ((first (car e)))
          (cond
          ((find-syntax-in-env first env)
-          ;; ---- Macro call
+          ;; --- Macro call
           (compile (%macro-expand e env) env epair tail?))
 
-         ((find-symbol-in-env first env)
-          ;; --- Symbol is in environment => function call
-          (compile-call e env tail?))
+         ((%icall? first)
+          ;; --- Internal call such as #%if, #%and ...
+          (let ((func (%icall-function first)))
+            (unless func
+              ;; This is the fist execution of this icall. It has not associated
+              ;; function. If the icall is '#%XXX' we set the function slot
+              ;; to compile-%%XXX, so that its later uses are faster.
+              (let* ((name  (string->symbol (format "compile-%%~a"
+                                                    (%icall-name first))))
+                     (fcomp (symbol-value name 'STKLOS-COMPILER #f)))
+                (if fcomp
+                    (begin
+                      (%icall-function-set! first fcomp)
+                      (set! func fcomp))
+                    (error "cannot find function compile-%%~a in compiler" name))))
+            ;; Call the internal function contained in `first` internal call
+            (func e env tail?)))
 
          (else
-          ;; ---- special-form OR (not in env) function call?
-          (case first
-            ((if)                 (compile-if             e env tail?))
-            ((define)             (compile-define         e env tail?))
-            ((begin)              (compile-begin          e env tail?))
-            ((lambda λ)                (compile-lambda         e env tail?))
-            ((let %let)           (compile-let            e env tail?))
-            ((let*)               (compile-let*           e env tail?))
-            ((letrec)             (compile-letrec         e env tail?))
-            ((and)                (compile-and            e env tail?))
-            ((or)                 (compile-or             e env tail?))
-            ((cond)               (compile-cond           e env tail?))
-            ((case)               (compile-case           e env tail?))
-            ((do)                 (compile-do             e env tail?))
-            ((quote)              (compile-quote          e env tail?))
-            ((quasiquote)         (compile-quasiquote     e env tail?))
-            ((with-handler)       (compile-with-handler   e env tail?))
-            ((define-macro)       (compile-define-macro   e env tail?))
-
-            ((%%set!)             (compile-set!           e env tail?))
-
-            ((%let-syntax)        (compile-%let-syntax     e env tail?))
-
-            ;; Special calls
-            ((%%require)          (compile-require        e env tail?))
-            ((%%when-compile)     (compile-when-compile   e env tail?))
-            ((%%include)          (compile-include        e env tail?))
-            ((%%include-ci)       (compile-include-ci     e env tail?))
-            ((%%in-scheme)        (compile-in-scheme      e env tail?))
-            ((%%source-pos)       (compile-%%source-pos   e env tail?))
-            ((%%label)            (compile-%%label        e env tail?))
-            ((%%goto)             (compile-%%goto         e env tail?))
-
-            ;; Standard call (first is not in lexical env)
-            (else                 (compile-call           e env tail?)))))))
+          ;; Not an internal call => normal function call
+          (compile-call e env tail?)))))
 
      ;; ---- We have a symbol
      ((symbol? e)
+      (when (find-syntax-in-env e env)
+        ;; Accessing the value of a syntax (not calling it) is forbidden
+        (error "invalid use of syntax ~S" e))
       (compile-reference e env epair tail?))
 
      ;; Self evaluating object
@@ -2129,18 +2161,23 @@ both forms.
 ;
 ;=============================================================================
 
-(define (eval e :optional env)
+(define (eval e :optional (env (current-module)))
 
-  (define (parse-expression e)
-    (compile e #f e #f)
-    (emit 'END-OF-CODE)
-    (assemble (reverse! *code-instr*)))
+  (define (parse-expression expr env)
+    (let ((E (if (null? env) #f (list->scope env))))
+      (compile expr E expr #f)
+      (emit 'END-OF-CODE)
+      (assemble (reverse! *code-instr*))))
 
   (fluid-let ((*code-instr*     '())
               (*code-constants* '()))
-    (let ((code (parse-expression e)))
-      ;;(disassemble-code code (current-error-port))
-      (%execute code (list->vector *code-constants*) (or env (current-module))))))
+    (let* ((senv (if (environment? env) (%environment-static-environment env) '()))
+           (denv (if (environment? env) (%environment-dynamic-environment env) env)))
+      (let ((code (parse-expression e senv)))
+        ;; (disassemble-code code (current-error-port))
+        (%execute code
+                  (list->vector *code-constants*)
+                  denv)))))
 
 (define-macro (%compile-time-define . symbs)
   ;; This macro permits to add the given symbols in the list of defined symbols

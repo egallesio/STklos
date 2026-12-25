@@ -4,7 +4,7 @@
 ###    Creation date: 28-Dec-1999 21:19 (eg)
 
 AC_PREREQ([2.69])
-AC_INIT([stklos],[2.00])   # Set also VERSION_STATUS to stable when changing version
+AC_INIT([stklos],[26.0])   # Set also VERSION_STATUS to stable when changing version
 VERSION_STATUS=unstable    # and reset it to unstable after releasing
 
 #
@@ -134,17 +134,18 @@ esac
 #   pdfdir = ${docdir}/pdf
 #   htmldir = ${docdir}/html
 # Of course, if the user specify any option, we use the value he/she gave
-if test "$DOCDIR" == "" ; then
+if test "X$DOCDIR" = "X" ; then
     # user has not given a "--docdir" option. Use our own convention
     docdir="${prefix}/share/doc/${PACKAGE_TARNAME}/${VERSION}"
+    DOCDIR=${docdir}
 fi
 
-if test "$PDFDIR" == ""  ; then
+if test "X$PDFDIR" = "X"  ; then
    # user has not given a "--pdfdir" option. Use our own convention
    pdfdir="${docdir}/pdf"
 fi
 
-if test "$HTMLDIR" == ""  ; then
+if test "X$HTMLDIR" = "X"  ; then
    # user has not given a "--htmldir" option. Use our own convention
    htmldir="${docdir}/html"
 fi
@@ -157,12 +158,12 @@ fi
 #
 # In any case, we will place our files in the stklos/${VERSION} subdir
 
-if test "$LIBDIR" == ""  ; then
+if test "X$LIBDIR" = "X"  ; then
    # user has not given a "--libdir" option. Use ${prefix}/lib/stklos/${VERSION}
    libdir="${prefix}/lib/${PACKAGE_TARNAME}/${VERSION}"
 fi
 
-if test "$DATADIR" == ""  ; then
+if test "X$DATADIR" = "X"  ; then
    # user has not given a "--datadir" option. Use ${prefix}/share/stklos/${VERSION}
    datadir="${prefix}/share/${PACKAGE_TARNAME}/${VERSION}"
 fi
@@ -196,34 +197,16 @@ OS_NAME_VERSION=${OS}_$v;
 ###
 SYST_LIBS=""
 COMP_LIBS=""
-
+SYST_LIBS_SHOW=""
 
 ### Check for dynamic loading
-AC_CHECK_FUNC(dlopen, HAVE_DLOPEN="yes", AC_CHECK_LIB(dl, dlopen, LIBS="-ldl $LIBS"&&HAVE_DLOPEN="yes"))
+AC_CHECK_FUNC(dlopen, HAVE_DLOPEN="yes",
+              AC_CHECK_LIB(dl, dlopen, LIBS="-ldl $LIBS"&&HAVE_DLOPEN="yes"))
 
 if test "X$HAVE_DLOPEN" = "Xyes"
 then
   AC_DEFINE(HAVE_DLOPEN, 1, [System provides dlopen])
 fi
-
-###
-### Be case sensitive or not
-###
-CASE_SENSITIVE=true
-
-AC_ARG_ENABLE(case-insensitive,
-  [AS_HELP_STRING([--enable-case-insensitive],[Be case insensitive by default as in R5RS])],
-  CASE_SENSITIVE=false,
-  CASE_SENSITIVE=true)
-
-case "$CASE_SENSITIVE" in
-  false | 0 |off| yes)
-     DEFAULT_CS=0
-     ;;
-  *)
-     DEFAULT_CS=1
-     ;;
-esac
 
 
 ###
@@ -232,7 +215,8 @@ esac
 AC_CHECK_LIB(pthread, pthread_create, deflt_threads=pthreads, deflt_threads=none)
 
 AC_ARG_ENABLE(threads,
-  [AS_HELP_STRING([--enable-threads=TYPE],[choose threading package (none,pthreads)])],
+  [AS_HELP_STRING([--enable-threads],
+                  [enable Posix threads support (enabled by default)])],
   THREADS=$enableval,
   THREADS=$deflt_threads)
 
@@ -242,13 +226,15 @@ AC_LANG(C)
 case "$THREADS" in
  no | none | single)
    THREADS=none
+   STR_THREADS="no"
    AC_DEFINE(THREADS_NONE, [], [No thread support])
    ;;
- posix | pthreads)
+ posix | pthreads | yes)
    ### Check for pthreads
    AC_CHECK_LIB(pthread, pthread_create, LIBS="-lpthread $LIBS",
                 [AC_MSG_ERROR([Missing PThread library])])
    THREADS=pthreads
+   STR_THREADS="yes"
    AC_DEFINE(THREADS_PTHREADS, [], [PThread support])
    AC_CHECK_FUNCS([pthread_cancel])
    ;;
@@ -309,6 +295,7 @@ else
      if $PKGCONFIG --exists bdw-gc ;then
         GCINC=$($PKGCONFIG  bdw-gc --cflags)
         GCLIB=$($PKGCONFIG  bdw-gc --libs)
+        GCVER=$(${PKGCONFIG} --modversion bdw-gc)
      else
         GCINC=""
         GCLIB="-lgc"
@@ -316,6 +303,7 @@ else
      DLLIBS="$DLLIBS -lgc"
      AC_DEFINE(HAVE_GC, 1, [Use system GC])
      SYST_LIBS="libgc $SYST_LIBS"
+     SYST_LIBS_SHOW="gc ($GCVER) $SYST_LIBS_SHOW"
 fi
 
 
@@ -367,6 +355,7 @@ else
      if $PKGCONFIG --exists gmp ;then
         GMPINC="$($PKGCONFIG --cflags gmp)"
         GMPLIB="$($PKGCONFIG --libs gmp)"
+        GMPVER=$(${PKGCONFIG} --modversion gmp)
      else
         GMPINC=""
         GMPLIB="-lgmp"
@@ -374,6 +363,7 @@ else
      DLLIBS="$DLLIBS $GMPLIB"
      AC_DEFINE(HAVE_GMP, 1, [Use system GMP])
      SYST_LIBS="libgmp $SYST_LIBS"
+     SYST_LIBS_SHOW="gmp ($GMPVER) $SYST_LIBS_SHOW"
 fi
 
 
@@ -411,13 +401,15 @@ else
      if $PKGCONFIG --exists libpcre2-8 libpcre2-posix ;then
         PCRE2INC="$($PKGCONFIG --cflags libpcre2-8 libpcre2-posix) "
         PCRE2LIB="$($PKGCONFIG --libs   libpcre2-8 libpcre2-posix)"
+        PCRE2VER=$(${PKGCONFIG} --modversion libpcre2-posix)
      else
         PCRE2INC=""
-        PCRE2LIB="-lpcre-8 -lpcre2-posix"
+        PCRE2LIB="-lpcre2-8 -lpcre2-posix"
      fi
      DLLIBS="$DLLIBS $PCRE2LIB"
      AC_DEFINE(HAVE_PCRE2, 1 , [We use our version of pcre])
      SYST_LIBS="libpcre2 $SYST_LIBS"
+     SYST_LIBS_SHOW="pcre2 ($PCRE2VER) $SYST_LIBS_SHOW"
 fi
 
 
@@ -428,58 +420,80 @@ echo "*****"
 echo "***** FFI support"
 echo "*****"
 
-# Try to determine if libffi is installed
-if ${PKGCONFIG} --exists libffi ;then
-   HAVE_FFI="yes"
-else
-  AC_CHECK_LIB(ffi, ffi_prep_cif, HAVE_FFI="yes", HAVE_FFI="no", $LIBS)
-fi
+# Check if the user wants FFI included or not.
+# The autoconf variable AVOID_FFI will be set here to either "yes" or "no".
+# *** If it's set to "no", then the --with-provided-ffi won't even be
+#     verified.
+AC_ARG_ENABLE(ffi,
+       [AS_HELP_STRING([--enable-ffi],
+                       [enable FFI support (enabled by default)])])
 
-# Test if the user wants to force the use of our FFI lib
-AC_ARG_WITH(provided-ffi,
-       [  --with-provided-ffi     use the provided FFI library],
-       PROV_FFI="$withval", PROV_FFI="no")
+case "$enable_ffi" in
+  no|false|0) AVOID_FFI="yes";;
+  *)          AVOID_FFI="no" ;;
+esac
 
-if test "$HAVE_FFI" = "no" -o "$PROV_FFI" = "yes"
+
+if test "$AVOID_FFI" = "no"
 then
-     echo "... Configuring libffi"
-     (cd ffi; ./configure --disable-structs --disable-raw-api --disable-shared \
-           --prefix=$prefix) || { echo "Cannot configure libffi"; exit; }
-     FFI="ffi"
-     FFIINC="-I../ffi/$(./config.guess)/include"
-     FFILIB="../ffi/$(./config.guess)/.libs/libffi.a"
-     COMP_LIBS="libffi $COMP_LIBS"
-else
-     echo "... Using system libffi library"
-     FFI=""
-     if $PKGCONFIG --exists libffi ;then
-       FFIINC=$($PKGCONFIG libffi --cflags)
-       FFILIB=$($PKGCONFIG libffi --libs)
-     else
-       FFIINC="-I/usr/include/ffi"
-       FFILIB="-lffi"
-       DLLIBS="$DLLIBS $FFILIB"
-     fi
-     DLLIBS="$DLLIBS $FFILIB"
-     SYST_LIBS="libffi $SYST_LIBS"
-fi
-# We always want FFI. Should be modifiable in the future
-AC_DEFINE(HAVE_FFI, 1, [System provides FFI])
+  # Try to determine if libffi is installed
+  if ${PKGCONFIG} --exists libffi ;then
+     HAVE_FFI="yes"
+  else
+    AC_CHECK_LIB(ffi, ffi_prep_cif, HAVE_FFI="yes", HAVE_FFI="no", $LIBS)
+  fi
 
+  # Test if the user wants to force the use of our FFI lib
+  AC_ARG_WITH(provided-ffi,
+         [  --with-provided-ffi     use the provided FFI library],
+         PROV_FFI="$withval", PROV_FFI="no")
+
+  if test "$HAVE_FFI" = "no" -o "$PROV_FFI" = "yes"
+  then
+       echo "... Configuring libffi"
+       (cd ffi; ./configure --disable-structs --disable-raw-api --disable-shared \
+             --prefix=$prefix) || { echo "Cannot configure libffi"; exit; }
+       FFI="ffi"
+       FFIINC="-I../ffi/$(./config.guess)/include"
+       FFILIB="../ffi/$(./config.guess)/.libs/libffi.a"
+       COMP_LIBS="libffi $COMP_LIBS"
+  else
+       echo "... Using system libffi library"
+       FFI=""
+       if $PKGCONFIG --exists libffi ;then
+         FFIINC=$($PKGCONFIG libffi --cflags)
+         FFILIB=$($PKGCONFIG libffi --libs)
+         FFIVER=$($PKGCONFIG --modversion libffi)
+       else
+         FFIINC="-I/usr/include/ffi"
+         FFILIB="-lffi"
+         DLLIBS="$DLLIBS $FFILIB"
+       fi
+       DLLIBS="$DLLIBS $FFILIB"
+       SYST_LIBS="libffi $SYST_LIBS"
+       SYST_LIBS_SHOW="ffi ($FFIVER) $SYST_LIBS_SHOW"
+  fi
+  STR_FFI="yes"
+  # The following "HAVE_FFI" is defined so the compiler will actually
+  # compile the code for it.
+  AC_DEFINE(HAVE_FFI, 1, [System provides FFI])
+else
+  echo "... NOT using FFI"
+  STR_FFI="no"
+fi
 
 # ----------------------------------------------------------------------
 # Control fixnum and flonum parameters
 # ----------------------------------------------------------------------
-AC_ARG_WITH(control-fast-math,
-       [  --with-control-fast-math  verify that arguments to fx and fl functions are fixnums and flonums],
-       CONTROL_FX="$withval", CONTROL_FX="yes")
+AC_ARG_ENABLE(fast_math_control,
+  [AS_HELP_STRING([--enable-fast-math-control],
+                  [verify arguments to fx and fl functions (enabled by  default)])])
 
-if test "$CONTROL_FX" = "yes"
-then
-    CONTROL_FX_PARAMETERS=1
-else
-    CONTROL_FX_PARAMETERS=0
-fi
+case "$enable_fast_math_control" in
+  no|false|0) CONTROL_FX_PARAMETERS=0; CONTROL_FX="no";;
+  *)          CONTROL_FX_PARAMETERS=1; CONTROL_FX="yes";;
+esac
+
 
 ###
 ### See in what direction the stack grows (code stolen from Sawfish)
@@ -500,12 +514,17 @@ HAVE_GTK=0
 HAVE_CANVAS=0
 GOOCANV=absent
 GOOVERS=""
+GTK_LOCATION=""
 
 # Do we have GTK+?
 if ${PKGCONFIG} --exists gtk+-3.0
 then
   GTK_CFLAGS=`${PKGCONFIG} --cflags gtk+-3.0`
   HAVE_GTK=1
+  # Guess a plausible path for GTK libraries location on this system
+  # This is very empiric.
+  tmp=`/usr/sbin/ldconfig -p | grep "libgtk-3.so " | cut -d ' ' -f 4` 2>/dev/null
+  GTK_LOCATION=`dirname "$tmp"`
 fi
 
 # Do we have goocanvas?
@@ -527,10 +546,16 @@ then
    GOOCANV=present
 fi
 
+
+# No more necessary
+#SYSLIBS_LOC=$(dirname $(ldd /bin/ls | grep libc.so | cut -d ' '  -f 3)) 2>/dev/null
+
+
+
 ###
 ### SFI-176 stuff
 ###
-C_VERSION=`(${CC} --version | head -n 1) 2>/dev/null || ${CC}`
+C_VERSION=`((${CC} --version||${CC} -version) | head -n 1)2>/dev/null || echo "???"}`
 C_COMPILE=""
 C_LINK=""
 
@@ -644,7 +669,7 @@ then
   # but it makes things simpler
   git_version=`git --version 2>/dev/null || true`
 
-  if test "$git_version" != ""
+  if test "X$git_version" != "X"
   then
     # Git is installed
     git_patch="`git describe --tags | sed -Ee 's/.*-(.*)-.*/\1/'`"
@@ -710,7 +735,6 @@ AC_SUBST(RDLINE)
 
 AC_SUBST(THREADS)
 AC_SUBST(CONF_SUMMARY)
-AC_SUBST(DEFAULT_CS)
 AC_SUBST(CONTROL_FX_PARAMETERS)
 AC_SUBST(DLLIBS)
 AC_SUBST(SYST_LIBS)
@@ -732,12 +756,13 @@ AC_SUBST(HAVE_CANVAS)
 AC_SUBST(GTK_CFLAGS)
 AC_SUBST(GOOCANV)
 AC_SUBST(GOOVERS)
+AC_SUBST(GTK_LOCATION)
 
 AC_CONFIG_FILES([Makefile src/Makefile src/extraconf.h doc/Makefile
           doc/refman/Makefile doc/vm/Makefile doc/hacking/Makefile
           doc/pp/Makefile
           lib/Makefile utils/Makefile utils/stklos-config
-          utils/stklos-script examples/Makefile
+          utils/stklos-script examples/Makefile examples/C-module/Makefile
           lib/Match.d/Makefile lib/SILex.d/Makefile lib/Lalr.d/Makefile
           lib/scheme/Makefile
           lib/scheme/regex/Makefile lib/scheme/vector/Makefile
@@ -747,10 +772,13 @@ AC_CONFIG_FILES([Makefile src/Makefile src/extraconf.h doc/Makefile
           doc/stklos-genlex.1 doc/stklos-pp.1 doc/stklos-script.1
 
           lib/srfi/160/Makefile
+          lib/srfi/274/Makefile
+          lib/srfi/274/160/Makefile
 
           extensions/Makefile
 
           extensions/gtklos/Makefile
+          extensions/gtklos/doc/Makefile
           extensions/gtklos/lib/stklos/Makefile
           extensions/gtklos/lib/stklos/gtklos-config.h
           extensions/gtklos/lib/stklos/gtklos.stk
@@ -772,24 +800,31 @@ AC_OUTPUT
 
 chmod 0755 utils/stklos-config utils/stklos-script
 
+# COMP_LIBS_SHOW is a "shorter" version of COMP_LIBS
+COMP_LIBS_SHOW=`echo $COMP_LIBS | sed -e "s/lib//g"`
 
 echo " "
 echo " "
 echo "SUMMARY"
 echo "*******"
-echo "               System: " $BUILD_OS
-echo "              OS nick: " $OS_NAME_VERSION
-echo "              OS type: " $OS_FLAVOUR
-echo "       Install prefix: " $prefix
-echo "           C compiler: " $CC
-echo "    Compilation flags: " $CFLAGS
-echo "               Loader: " $LD
-echo "       Thread support: " $THREADS
-echo "     Case sensitivity: " $CASE_SENSITIVE '(by default)'
-echo "Control fx parameters: " $CONTROL_FX
-echo "System libraries used: " $SYST_LIBS
-echo "   Compiled libraries: " $COMP_LIBS
-echo " Documentation update: " $REPORT_ASCIIDOCTOR
+echo "                System: " $BUILD_OS
+echo "               OS nick: " $OS_NAME_VERSION
+echo "               OS type: " $OS_FLAVOUR
+echo "        Install prefix: " $prefix
+echo "     C compiler binary: " $CC
+echo "    C compiler version: " $C_VERSION
+echo "     Compilation flags: " $CFLAGS
+echo "                Loader: " $LD
+echo "        Thread support: " $STR_THREADS
+echo "           FFI support: " $STR_FFI
+echo " Control fx parameters: " $CONTROL_FX
+echo " System libraries used: " $SYST_LIBS_SHOW
+echo "    Compiled libraries: " $COMP_LIBS_SHOW
+echo "    STklos load prefix: " $PREFIX
+echo "      Binary load path: " $EXECDIR
+echo "      Scheme load path: " $SCMDIR
+echo "     Documentation dir: " $DOCDIR
+echo "  Documentation update: " $REPORT_ASCIIDOCTOR
 echo " "
 
 echo "If this is correct, you can just type 'make' now at your shell prompt."

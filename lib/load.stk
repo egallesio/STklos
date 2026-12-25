@@ -1,7 +1,7 @@
 ;;;;
 ;;;; load.stk   -- Extended load function
 ;;;;
-;;;; Copyright © 2000-2023 Erick Gallesio <eg@stklos.net>
+;;;; Copyright © 2000-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -24,21 +24,22 @@
 ;;;;
 
 (export build-path-from-shell-variable install-path
-        load-path load-suffixes load-verbose current-loading-file
+        load-path load-suffixes includes-use-load-path
+        load-verbose current-loading-file
         try-load load
         find-path
         require provide provided? require/provide
         warning-when-not-provided
-        require-library require-for-syntax
-        include include-ci include-file
+        require-library include include-ci include-file
         autoload
-
         ;; FIXME
+        %guess-pathname
         %stklos-conf-dir
         %stklos-conf-file
+        %special-requires
         %try-load-conditions
         %do-include
-        %%require)
+        %require)
 
 
 (define *path-separator*        (if (eqv? (running-os) 'windows) ";" ":"))
@@ -62,6 +63,14 @@
 
 (define (%stklos-conf-file name)
   (make-path (%stklos-conf-dir) name))
+
+
+;; %special-requires is used by require/provide, when importing module
+;; XX which is implemented in file "YY.stk". In this case, we must have
+;; a line ("XX" . "YY") in %special-requires
+;;
+;; Useful to implement library (srfi N xx) in file "srfi/N.stk"
+(define %special-requires (make-parameter '()))
 
 #|
 <doc EXT build-path-from-shell-variable
@@ -157,6 +166,22 @@ doc>
     new))
 
 #|
+<doc EXT includes-use-load-path
+ * (includes-use-load-path)
+ * (includes-use-load-path bool)
+ *
+ * This parameter controls if the |include| and |include-ci| forms use
+ * the |load-path| parameter. By default, the loading path is not used;
+ * that means that an included file is searched only in the directory
+ * of the file which include it. If |load-path| is used, then
+ * an included file is searched first in the directory which contains
+ * the including file, and then, in the directories given by |load-path|.
+doc>
+|#
+(define-parameter includes-use-load-path #f)
+
+
+#|
 <doc EXT load-verbose
  * (load-verbose)
  * (load-verbose value)
@@ -178,8 +203,10 @@ doc>
  * Returns the path of the file that is currently being loaded.
 doc>
 |#
-(define-parameter current-loading-file #f)
-
+(define (current-loading-file)
+  (let ((info (%current-loading-file-and-port)))
+    (and info           ;; #f is stdin
+         (car info))))
 
 
 #|
@@ -223,6 +250,7 @@ doc>
 ; Try to guess the full pathname of a scheme file using *load-path* and
 ; *load-suffix*
 ;=============================================================================
+(define *start-with-path-indication* (string->regexp  "^\\.?\\.?/"))
 
 (define (%guess-pathname fn paths suffixes)
 
@@ -253,13 +281,10 @@ doc>
   (unless (string? fn)
     (error '%guess-pathname "path must be a string (it was ~s)" fn))
 
-  (if (regexp-match "\.?\.?/" fn)
-      (or ;; First try to load file as given by user
-          (try fn)
-          ;; try to load file with suffix
-          (try-load-with-suffixes fn suffixes)
-          ;; try to load file in path
-          (try-load-from-path fn paths suffixes))
+  (if (regexp-match *start-with-path-indication* fn)
+      ;; fn starts with "./" "../" "/"
+      (or (try fn)         ;                    ;; Try to load file as given by user
+          (try-load-with-suffixes fn suffixes)) ;; Try to add a suffix
       ;; Not a file which starts with './' '../' or '/'. Use the path
       (try-load-from-path fn paths suffixes)))
 
@@ -283,17 +308,16 @@ doc>
 (define %try-load-conditions
   (make-parameter '() (lambda (v) v)))      ;; will be used as a stack
 
-(define (%try-load fn load-path load-suffixes)
+(define (%try-load fn load-path load-suffixes env)
   (let ((path (%guess-pathname fn load-path load-suffixes))
-        (oldp (current-loading-file))
+        (oldp (%current-loading-file-and-port))
         (res  #f)
         (out  (current-error-port))
         (mod  (current-module)))
     (when (and path (not (file-is-directory? path)))
-      (current-loading-file path)
       (with-handler (lambda (c)
                       (%try-load-conditions (cons c (%try-load-conditions)))
-                      (current-loading-file oldp)
+                      (%current-loading-file-and-port oldp)
                       (%%set-current-module mod)
                       ;; We have lost current environment, an then the value of c :-<
                       (let ((c (car (%try-load-conditions))))
@@ -301,21 +325,24 @@ doc>
                         (raise c)))
 
           (when *load-verbose* (format out ";; Loading file ~S.\n" path))
-          (set! res             (%primitive-try-load path))
+          ;; Do not *always* call %primitive-try-load with 2 parameters here.
+          (set! res (if env
+                        (%primitive-try-load path env)
+                        (%primitive-try-load path)))
           (when *load-verbose* (format out ";; File ~S loaded.\n" path))
-          ;; Restore current-load-path
-          (current-loading-file oldp)
+          ;; Restore current-loading informations
+          (%current-loading-file-and-port oldp)
           ;; Restore the module we had when entering
           (%%set-current-module mod)))
     res))
 
 ;;
-;; Overload the function try-load primitive with a version which uses load-path annd
-;; load-suffixes
+;; Overload the function try-load primitive with a version which uses
+;; load-path and load-suffixes
 ;;
-(set! try-load (lambda (fn)
+(set! try-load (lambda (fn :optional env)
                  #:try-load
-                 (%try-load fn (load-path) (load-suffixes))))
+                 (%try-load fn (load-path) (load-suffixes) env)))
 
 ;=============================================================================
 ;
@@ -331,13 +358,13 @@ doc>
                            'r7rs-msg "cannot load file"
                            'r7rs-irritants (list fn))))
 
-(define (%load fn load-path load-suffixes)
-  (if (%try-load fn load-path load-suffixes)
+(define (%load fn load-path load-suffixes env)
+  (if (%try-load fn load-path load-suffixes env)
     (values (void)) ;; To be sure to have only 1 value (for repl printing defines)
     (%cannot-load fn)))
 
-(define (load fn)
-  (%load fn (load-path) (load-suffixes)))
+(define (load fn :optional env)
+  (%load fn (load-path) (load-suffixes) env))
 
 
 #|
@@ -374,6 +401,19 @@ doc>
 ; REQUIRE/PROVIDE stuff
 ;
 ;=============================================================================
+(define-parameter warning-when-not-provided #t)  ;; FIXME: document it
+(define-parameter provided-list '())             ;; the list of provided files
+
+(define %normalize-require-provide
+  (let ((srfi-regexp (string->regexp "^srfi-([1-9][0-9]*)$")))
+    (lambda (who spec)
+      ;; Verify that spec is a string
+      (unless  (string? spec) (error who "bad string ~S" spec))
+      ;; If it is of the form "srfi-NNN", replace it by "srfi/NNN"
+      (let ((match (regexp-match srfi-regexp spec)))  ;; Not SRFI 0
+        (if match
+            (format "srfi/~a" (cadr match))
+            spec)))))
 
 #|
 <doc EXT require provide require/provide provided?
@@ -388,153 +428,81 @@ doc>
  * subsequent loads of this file. |Require/provide| is more or less equivalent to
  * a |require| followed by a |provide|. |Provided?| returns `#t` if
  * |string| was already provided; it returns `#f` otherwise.
-doc>
-|#
-(define %%require       #f)
-(define require         #f)
-(define provide         #f)
-(define provided?       #f)
-(define require/provide #f)
-
-(define-parameter warning-when-not-provided #t)  ;; FIXME: document it
-
-
-#| HACK: FIXME:
- This version of require is a hacked one that transforms calls such
- as (require "srfi-N") in the sequence
-  (begin
-    (define-module STklos (import (srfi N)))
-    (provide "srfi-N"))
- It is temporary and should be changed when require will no more be used
- for using SRFIs (and the documentation adapted)
-|#
-(define (%rewrite-require-spec spec path suff)
-  (let ((match (regexp-match"^srfi-([1-9][0-9]*)$" spec)))  ;; Not srfi-0
-    (if match
-        ;; We required "srfi-N", try to transform it in "srfi/N"
-        ;; We don't try first with "srfi-N", because we could find
-        ;; old installed versions lying around
-        (let* ((new (format "srfi/~a" (cadr match)))
-               (lib  (string->symbol new))
-               (file (find-path new path suff)))
-          (if file
-              (cons file lib)
-              (let ((file (find-path spec path suff)))
-                (and file
-                     (cons file #f)))))
-        ;; Non-SRFI require
-        (let ((file (find-path spec path suff)))
-          (and file
-               (cons file #f))))))
-
-;; ----------------------------------------
-(let ((provided '())
-      (stklos-building? (getenv "STKLOS_BUILDING")))
-
-
-  (set! %%require
-    (lambda (what lib-only?)
-      (when stklos-building?
-        ;; When building STklos, require-library ==  require.
-        ;; Otherwise, we need an already installed  STklos
-        (set! lib-only? #f))
-
-      (unless (member what provided)
-        (let* ((path (if lib-only?
-                         (list (%library-prefix 'data))
-                         (load-path)))
-               (suff (load-suffixes))
-               (file (%rewrite-require-spec what path suff)))
-          (if file
-              (let ((file     (car file))
-                    (lib-name (cdr file)))
-                (%load file '() '())  ;; '() => no path & no suffixes
-                (when lib-name
-                  (%do-imports (find-module 'STklos)
-                               (list (list lib-name))
-                               #f)
-                  (provide what)))
-              (%cannot-load what))))
-
-      (when (and (warning-when-not-provided)
-                 (not (member what provided)))
-        (format (current-error-port) "WARNING: ~S was not provided~%" what))
-      what))
-
-
-  (set! require
-    (lambda (what)
-      #:require
-      (%%require what (load-path))))
-
-
-  (set! require/provide
-    (lambda (what)
-      #:require/provide
-      (unless (member what provided)
-        (%load what (load-path) (load-suffixes)))
-      (provide what)))
-
-
-  (set! provide
-    (lambda (what)
-      #:provide
-      (unless (member what provided)
-        (set! provided (cons what provided)))
-      what))
-
-
-  (set! provided?
-    (lambda (what)
-      #:provided
-      (and (member what provided) #t))))
-
-
-;; Overload require with a macro to let the compiler deal with globals
-(define-macro (require what)
-  (if (string? what)
-      (let ((spec (%rewrite-require-spec what (load-path) (load-suffixes))))
-        (if (and spec (cdr spec))
-            ;; spec is of the form ("name of file to load" lib-name)
-            `(begin
-               (define-module STklos (import ,(cdr spec)))
-               (provide ,what))
-            `(%%require ,what #f)))
-      `(%%require ,what #f)))
-
-
-(define-macro (require-library what)
-  `(%%require ,what #t))
-
-#|
-<doc EXT require-for-syntax
- * (require-for-syntax string)
  *
+ * NOTE: When the SLIB Portable Scheme Library is loaded, `require` is
+ * overloaded by a new version which accepts whose parameter may be a
+ * symbol or a string. If it is a symbol, the slib package is required
+ * (as described in the slib  documentation). If it is a string, the
+ * the standard {{stklos}} `require` is used.
 doc>
 |#
-#;(define-macro (require-for-syntax name)
-  `(when-compile
-      (require ,name)))
+(define (%require what lib-only?)
+  ;; This is the function which do really the requiring job. The user "require" is in
+  ;; fact a macro which deals with the globals.
+  (let ((fn (%normalize-require-provide 'require what)))
+    (unless (member fn (provided-list))
+      ;; fn was not loaded before.
+      (let ((file (find-path fn (load-path) (load-suffixes))))
+        (if file
+            (%load file '() '() #f)  ;; '() => no path & no suffixes
+            (%cannot-load fn)))
+
+      ;; Verify that the loaded file contains the corresponding "provide"
+      (when (and (warning-when-not-provided)
+                 (not (member fn (provided-list))))
+        (format (current-error-port) "WARNING: ~S was not provided~%" fn)))
+    fn))
 
 
-(define-macro (require-for-syntax file)
-  `(%%require4syntax ,file))
+(define (provide what)
+  (let ((spec (%normalize-require-provide 'provide what)))
+    (unless (member spec (provided-list))
+      (provided-list (cons spec (provided-list))))
+    spec))
 
 
+(define (provided? what)
+  (let ((spec (%normalize-require-provide 'provided? what)))
+    (and (member spec (provided-list)) #t)))
+
+(define (require/provide what)
+  (let* ((spec (%normalize-require-provide 'require/provide what))
+         (real (let ((f (assoc spec (%special-requires))))
+                 (if f (cdr f) spec))))
+    (unless (member spec (provided-list))
+      (%load real (load-path) (load-suffixes) #f)
+      (provided-list (cons spec (provided-list))))
+    spec))
+
+;;
+;; The user "require" is in fact a macro
+;;
+(define-macro (require what)
+  `(#%require ,what #f))
+
+;; FIXME: used only by Silex. Remove it
+(define-macro (require-library what)
+  `(#%require ,what #t))
 
 ;=============================================================================
 ;
 ; INCLUDE
 ;
 ;=============================================================================
+
 (define-macro (%do-include kind files)
-  (let ((inc (string->symbol (format "%%~a" kind))))
-    (if (null? files)
-        (error kind "at least one parameter must be provided")
-        `(,inc ,@(map (lambda (x)
-                        ;; return x if find-path is null to improve messages
-                        (or (find-path x) x))
-                      files)))))
+  (if (null? files)
+      (error kind "at least one parameter must be provided")
+      (let* ((port     (compiler-current-port))
+             (src-file (if port (port-file-name port) (current-loading-file)))
+             (dir      (and src-file (dirname src-file)))
+             (others   (if (includes-use-load-path) *load-path* '()))
+             (paths    (if dir (cons dir others) others)))
+        (cons (if (eq? kind 'include) #%include #%includes-ci)
+              (map (lambda (x)
+                     ;; return x if find-path is null to improve messages
+                     (or (find-path x paths) x))
+                   files)))))
 
 (define-macro (include . files)
   `(%do-include include ,files))
@@ -544,28 +512,69 @@ doc>
 
 
 (define-macro (include-file file) ;; Only one file no search in the load-path
-  `(%%include ,file))
+  `(#%include ,file))
 
 #|
-<doc EXT autoload
- * (autoload file symbol ...)
+<doc EXT-SYNTAX autoload
+ * (autoload spec symbol ...)
  *
- * TODO
+ * This form is similar to the Emacs |autoload| macro: it registers the existence
+ * of a function, but postpones the loading of the file or the importation of the
+ * library that defines it. The  first call to the function automatically loads,
+ * or imports, the proper library, in order to install the real definition and
+ * other associated code, then runs the real definition as if it had been loaded
+ * all along. The specifier |spec| may be:
  *
+ * - a string which denotes the file which will be required (with |require| form)
+ * before calling the
+ * function denoted by |symbol|.
+ * - a {{rseven}} library name denoting the library that must be imported in order to
+ * the function denoted by |symbol|.
+ *
+ * @lisp
+ * (autoload (scheme list) iota take)
+ * (autoload "utils" cube fact fib)
+ * @end lisp
+ *
+ * With the first |autoload|, the first call of |iota| or |take| will automatically
+ * import the Scheme library |(scheme list)|.
+ * In the second call, the file "utils" will be required before calling, for the
+ * first time,  |cube|, |fact| or |fib|.
+ *
+ * [NOTE]
+ * ====
+ * - If |spec| is a string, the corresponding |provide| must be present in the file
+ * denoted by |spec|.
+ * - To avoid an infinite loop, the symbols specified in the |autoload| must be
+ * defined in the file or library given in |spec|.
+ * - When |spec| denotes a library, the imporation is limited only to the symbol
+ * which trigger this importation.
+ * - For now, the symbols specified in the |atoload| form cannot denote a syntax name.
+ * ====
 doc>
 |#
-(define-macro (autoload file . symbols)
+(define-macro (autoload lib . symbols)
   (let ((args (gensym))
-        (old  (gensym)))
+        (old  (gensym))
+        (new  (gensym)))
     `(begin
        ,@(map (lambda (x)
                 `(define ,x (lambda ,args
                               (let ((,old ,x))
-                                (require ,file)
-                                (if (eq? ,old ,x)
+                                ;; Either require lib (if it is a string) of import
+                                ;; if it is a R7RS lirary.
+                                ;; Eval is used here to delay the loading of
+                                ;; the library when the function is called.
+                                (eval ',(if (string? lib)
+                                            `(require ,lib)
+                                            `(import (only ,lib ,x))))
+                                (let ((,new (symbol-value* ',x (current-module))))
+                                  (when (eq? ,old ,new)
                                     (error 'autoload "~S has not been defined in ~S"
-                                           ',x ,file)
-                                    (apply ,x ,args))))))
-              symbols))))
+                                           ',x ',lib))
+                                  (apply ,new ,args))))))
+              symbols)
+       ;; Result is void
+       (void))))
 
-; LocalWords:  repl autoload prepended
+;; LocalWords:  repl autoload prepended

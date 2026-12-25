@@ -1,7 +1,7 @@
 /*
  * thread-none.c            -- Threads support in STklos
  *
- * Copyright © 2006-2023 Erick Gallesio <eg@stklos.net>
+ * Copyright © 2006-2025 Erick Gallesio <eg@stklos.net>
  *
  *
  * This program is free software; you can redistribute it and/or modify
@@ -23,11 +23,11 @@
  *    Creation date: 23-Jan-2006 12:14 (se)
  */
 
-#include "thread-common.h"
 #include "stklos.h"
+#include "thread-common.h"
 #include "vm.h"
 
-SCM STk_primordial_thread = NULL;
+SCM STk_primordial_thread;
 SCM STk_cond_thread_terminated;
 static SCM cond_thread_abandonned_mutex, cond_join_timeout;
 
@@ -38,10 +38,11 @@ vm_thread_t *STk_get_current_vm(void){
   return current_vm;
 }
 
+
+
 DEFINE_PRIMITIVE("current-thread", current_thread, subr0, (void))
 {
-  vm_thread_t *vm = STk_get_current_vm();
-  return vm->scheme_thread;
+  return STk_primordial_thread;
 }
 
 DEFINE_PRIMITIVE("%thread-system", thread_system, subr0, (void))
@@ -90,7 +91,7 @@ int STk_init_threads(int stack_size, void *start_stack)
   current_vm = STk_allocate_vm(stack_size);
   current_vm->scheme_thread = STk_false;
   current_vm->start_stack   = start_stack;
-  STk_primordial_thread = STk_false;
+  STk_primordial_thread     = STk_make_uninterned_symbol("primordial");
 
   /* Thread primitives */
   ADD_PRIMITIVE(current_thread);

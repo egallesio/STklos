@@ -40,7 +40,6 @@
 #if (defined(__BORLANDC__) || defined(__CYGWIN__) || defined(__MINGW32__) \
      || defined(__NT__) || defined(_WIN32)) && !defined(WIN32)
     /* If this is DOS or win16, we'll fail anyway.      */
-    /* Might as well assume win32.                      */
 #   define WIN32
 #endif
 
@@ -129,7 +128,9 @@ size_t file_pos = 0;    /* Character position corresponding to cursor.  */
 /* Invalidate line map for lines > i */
 void invalidate_map(int i)
 {
-    while(current_map -> line > i) {
+    for (;;) {
+        if (NULL == current_map) exit(4); /* for CSA, should not happen */
+        if (current_map -> line <= i) break;
         current_map = current_map -> previous;
         current_map_size--;
     }
@@ -169,8 +170,6 @@ void add_map(int line_arg, size_t pos)
     current_map = new_map;
     current_map_size++;
 }
-
-
 
 /* Return position of column *c of ith line in   */
 /* current file. Adjust *c to be within the line.*/
@@ -234,7 +233,7 @@ int screen_size = 0;
 # ifndef WIN32
 /* Replace a line in the curses stdscr. All control characters are      */
 /* displayed as upper case characters in standout mode.  This isn't     */
-/* terribly appropriate for tabs.                                                                       */
+/* terribly appropriate for tabs.                                       */
 void replace_line(int i, CORD s)
 {
     CORD_pos p;
@@ -613,8 +612,8 @@ int main(int argc, char **argv)
     if (argc != 2) {
         fprintf(stderr, "Usage: %s file\n", argv[0]);
         fprintf(stderr, "Cursor keys: ^B(left) ^F(right) ^P(up) ^N(down)\n");
-        fprintf(stderr, "Undo: ^U    Write to <file>.new: ^W");
-        fprintf(stderr, "Quit:^D     Repeat count: ^R[n]\n");
+        fprintf(stderr, "Undo: ^U    Write to <file>.new: ^W\n");
+        fprintf(stderr, "Quit: ^D    Repeat count: ^R[n]\n");
         fprintf(stderr, "Top: ^T     Locate (search, find): ^L text ^L\n");
         exit(1);
     }

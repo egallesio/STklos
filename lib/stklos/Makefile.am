@@ -1,6 +1,6 @@
 # Makefile for the STklos specific  libraries
 #
-# Copyright © 2021-2024 Erick Gallesio <eg@stklos.net>
+# Copyright © 2021-2026 Erick Gallesio <eg@stklos.net>
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -30,8 +30,23 @@ SO = @SH_SUFFIX@
 #
 # Libraries written in Scheme only
 #
-SRC_STK  = apropos.stk  help.stk  preproc.stk
-SRC_OSTK = apropos.ostk help.ostk preproc.ostk
+SRC_STK  = apropos.stk      \
+           describe.stk     \
+           getopt.stk       \
+           help.stk         \
+           preproc.stk      \
+           pretty-print.stk \
+           smatch.stk       \
+           trace.stk
+
+SRC_OSTK = apropos.ostk      \
+           describe.ostk     \
+           getopt.ostk       \
+           help.ostk         \
+           preproc.ostk      \
+           pretty-print.ostk \
+           smatch.ostk       \
+           trace.ostk
 
 #
 # Libraries written in C and Scheme
@@ -66,7 +81,7 @@ SUFFIXES = .stk .ostk .stk -incl.c .$(SO) .c
 	@CC@ @CFLAGS@ @CPPFLAGS@ @STKCFLAGS@ @SH_COMP_FLAGS@ \
 		-I../../src @GCINC@ @GMPINC@ -c -o $*.o $*.c
 	@SH_LOADER@ @SH_LOAD_FLAGS@ @LDFLAGS@ -o $*.$(SO) $*.o @DLLIBS@
-	/bin/rm -f $*.o
+	rm -f $*.o
 #======================================================================
 # Dependencies
 
@@ -83,10 +98,10 @@ clean:
 	rm -f $(ALL_OBJS) *-incl.c  *~
 
 distclean: clean
-	/bin/rm -f Makefile
+	rm -f Makefile
 
 uninstall-hook:
-	(cd $(schemedir); rm -f $(scheme_sources))
+	(cd $(schemedir) && rm -f $(scheme_sources)) || true
 	rmdir $(schemedir) || true
 
 doc:

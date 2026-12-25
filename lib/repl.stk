@@ -1,7 +1,7 @@
 ;;;;
 ;;;; repl.stk   -- STklos REPL
 ;;;;
-;;;; Copyright © 2000-2024 Erick Gallesio <eg@stklos.net>
+;;;; Copyright © 2000-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -34,6 +34,7 @@
   (export main-repl repl repl-prompt repl-make-prompt repl-display-prompt
           repl-prompt-use-color? repl-change-default-ports main-repl-hook
           repl-theme get-repl-color repl-show-startup-message
+          repl-flushed-characters
           repl-add-command
           @ @1 @2 @3 @4 @5 @*)
 
@@ -47,6 +48,50 @@
 (define default-in  (current-input-port))
 (define default-out (current-output-port))
 (define default-err (current-error-port))
+
+#|
+<doc EXT repl-flushed-characters
+ * (repl-flushed-characters)
+ * (repl-flushed-characters lst)
+ *
+ * When a line is entered in the REPL, the characters of the list
+ * contained in the parameter object |repl-flushed-characters| are
+ * flushed. The default value of this parameter object is the list
+ * |(#\space #\tab)|. Newlines and end-of-file are always flushed.
+ *
+ * @lisp
+ * stklos> (read-char)      <= no character after the closing parenthesis
+ * 4                        <= user input
+ * #\\4                      <= return value
+ * stklos> (read-char)      <= a space after the closing parenthesis
+ * 4                        <= user input
+ * #\\4                      <= return value
+ * stklos> (read-char)3     <= '3' after closing parenthesis
+ * #\\3                      <= return value
+ * stklos> (read-char) 3    <= space and '3' after closing parenthesis
+ * #\\3                      <= return value
+ * stklos> (read-char)35    <= '35' after closing parenthesis
+ * #\\3                      <= return value
+ * 5                        <= next return value
+ *
+ * (repl-flushed-characters '())
+ * stklos> (read-char)      <= no character after the closing parenthesis
+ * 4                        <= user input
+ * #\\4                      <= return value
+ * stklos> (read-char)      <= a space after the closing parenthesis
+ * #\\space                  <= return value (the space was not skipped)
+ * stklos> (read-char)3     <= '3' after closing parenthesis
+ * #\\3                      <= return value
+ * stklos> (read-char) 3    <= space and '3' after closing parenthesis
+ * #\\space                  <= return value (the space was not skipped)
+ * #\\3                      <= next return value
+ * stklos> (read-char)35    <= '35' after closing parenthesis
+ * #\\3                      <= return value
+ * 5                        <= next return value
+ * @end lisp
+doc>
+|#
+(define repl-flushed-characters (make-parameter '(#\space #\tab)))
 
 (define @1 #void)
 (define @2 #void)
@@ -187,7 +232,13 @@ doc>
   (display (do-color 'normal))
   (display "If not redefined by your program, the following variables are available\n")
   (display " - @1 (aka @), @2, @3, @4, @5 contain the last REPL's computed values\n")
-  (display " - @* contains a list of @1, @2, @3, @4 and @5 values\n"))
+  (display " - @* contains a list of @1, @2, @3, @4 and @5 values\n")
+
+  ;; Print somme helps on the ! shell escape
+  (display (do-color (get-repl-color :help)  "\nShell commands:\n"))
+  (display (do-color 'normal))
+  (display "!cmd a1 a2 ...  executes the command \"cmd\" with the arguments a1 a2...\n"))
+
 
 (define (do-repl-command name)
   (define (search-repl-command name)
@@ -227,24 +278,10 @@ doc>
   (repl-add-command 'cd
                     "Change current directory"
                     (lambda () (chdir (simple-trim (read-line)))))
-  ;; ==== pwd
-  (repl-add-command 'pwd
-                    "Print working directory"
-                    (lambda () (printf "~s~%" (getcwd))))
-
-  ;; ==== ls
-  (repl-add-command 'ls
-                    "List directory content (usual 'ls' options accepted)"
-                    (lambda () (system (string-append "ls " (read-line)))))
-
   ;; ==== quit
   (repl-add-command '(quit q)
                     "Exit STklos"
                     (lambda () (exit 0)))
-  ;; ==== shell
-  (repl-add-command '(shell !)
-                    "Run a shell command"
-                    (lambda () (system (read-line))))
   ;; ==== time
   (repl-add-command '(time t)
                     "Print the time used to run the next expression"
@@ -260,8 +297,14 @@ doc>
                     (lambda () (pretty-print (macro-expand (read)))))
   ;; ==== import
   (repl-add-command '(import i)
-                    "Import a library"
-                    (lambda () (eval-from-string (format "(import ~a)" (read)))))
+                    "Import a library (shortcut: use ',i n' to import SRFI-n)"
+                    (lambda ()
+                      (let ((lib (read)))
+                        (eval-from-string
+                         (format (if (and (integer? lib) (positive? lib))
+                                     "(import (srfi ~a))"
+                                     "(import ~a)")
+                                 lib)))))
   ;; == require-feature
   (repl-add-command '(require-feature r)
                     "Require a feature"
@@ -289,6 +332,10 @@ doc>
   (repl-add-command '(apropos a)
                     "Search for symbols containing a given string"
                     (lambda () (print (apropos (simple-trim (read-line))))))
+  ;; == version
+  (repl-add-command '(version v)
+                    "Show version"
+                    (lambda () (printf "~a ~a~%" (version) (%push-id))))
   ;; ==== help
   (repl-add-command
    '(help ? h)
@@ -299,10 +346,6 @@ doc>
            (display-repl-command-help)
            (help (read-from-string arg))))))
 
-  ;; == version
-  (repl-add-command '(version v)
-                    "Show version"
-                    (lambda () (printf "~a ~a~%" (version) (%push-id))))
 ) ;; end of REPL commands
 
 ;; ----------------------------------------------------------------------
@@ -340,7 +383,7 @@ doc>
 (define (repl-handler c port)
   (if (condition? c)
       (cond
-        ((condition-has-type? c &error-message)         ;; &error-message
+       ((condition-has-type? c &error-message)         ;; &error-message
            (let ((who (condition-ref c 'location))
                  (msg (condition-ref c 'message))
                  (bt  (condition-ref c 'backtrace)))
@@ -438,6 +481,29 @@ doc>
   (set! default-out out)
   (set! default-err err))
 
+
+;; ----------------------------------------------------------------------
+;;      repl-fold-case? ...
+;; ----------------------------------------------------------------------
+(define (repl-fold-case?)
+  ;; See if user used stklos(1) "--case-insensitive" option
+  (key-get *%system-state-plist* #:fold-case #f))
+
+;; ----------------------------------------------------------------------
+;;      skip-until-end-of-line ...
+;; ----------------------------------------------------------------------
+(define (skip-until-end-of-line port)
+  ;; Advance on input to avoid cascading errors
+  ;; Example: #x8(1 2 3)
+  ;;    - without skipping characters would signal two errors (bad tag and
+  ;;      a bad function call
+  ;;    - with skip, only the bad tag will be signaled, and (1 2 3) will be skipped
+  ;; Of course, this is only done  for the REPL.
+  (let Loop ((ch (peek-char port)))
+    (unless (or (eof-object? ch) (char=? ch #\newline))
+      (read-char port)
+      (Loop (peek-char port)))))
+
 ;; ----------------------------------------------------------------------
 ;;      repl ...
 ;; ----------------------------------------------------------------------
@@ -456,10 +522,20 @@ doc>
 (define (repl :key (in  default-in)
                    (out default-out)
                    (err default-err))
-  (let ((eof #f))
+  (let ((eof #f)
+        (skip #t))    ;; Do we nee need to skip until EOL if an error occurs?
+
     (set! repl-level (+ repl-level 1))
     (let Loop ()
-      (with-handler (lambda (c) (repl-handler c err))
+      (with-handler (lambda (c)
+                      (when (and (condition? c)
+                                 (condition-has-type? c &error-message))
+                        ;; This is an error message (and not a SIGINT or
+                        ;; another condition or even non-condition). Skip
+                        ;; characters until the end of line to avoid cascading
+                        ;; errors.
+                        (when skip (skip-until-end-of-line in)))
+                      (repl-handler c err))           ;; Signal the error
          ;; display prompt
          (when interactive?
            ( (repl-make-prompt) (current-module) )
@@ -476,9 +552,31 @@ doc>
                 (flush-output-port out))
 
              ((and (pair? e) (eq? (car e) 'unquote))
-                (do-repl-command (cadr e)))
+                 ;; Spcial ,xxx commands
+                 (do-repl-command (cadr e)))
+
+             ((and (symbol? e)
+                   (not (eq? e '||))
+                   (not (symbol-bound? e))
+                   (char=? (string-ref (symbol->string e) 0) #\!))
+                 ;; Shell command "!xxx arg1 arg2"
+                 (let* ((end (read-line (current-input-port)))
+                        (all (format "~a~a" e end)))
+                   (system (substring all 1 (string-length all)))))
 
              (else
+                ;; Flush characters which are present in "repl-flushed-characters".
+                (let loop ((c (peek-char in)))
+                  (set! skip #t)
+                  (if (memq c '(#\newline #eof))
+                      (begin
+                        (read-char in)
+                        (set! skip #f))   ;; Since EOL was already read
+                      (when (memq c (repl-flushed-characters))
+                        (read-char in)
+                        (loop (peek-char in)))))
+
+                ;; Eval the sexpr previously read
                 (call-with-values
                   (lambda () (eval e))
                   (lambda v
@@ -524,6 +622,11 @@ doc>
 (define (main-repl)
   ;; Initialize signals suitable for a REPL session (e.g. be immune to ^C)
   (%initialize-signals)
+
+  (when (repl-fold-case?)
+    ;; Be case insensitive if user asked for it
+    (read-case-sensitive #f))
+
   (when interactive?
     ;; Use classic theme if the user has not set a theme in his/her init file
     (unless (repl-theme)
@@ -531,7 +634,7 @@ doc>
     (when (repl-show-startup-message)
       (let* ((utf8?  (key-get *%system-state-plist* :use-utf8 #f))
              (line1   (format "STklos version ~a (~a)\n" (version) (%push-id)))
-             (line2  "Copyright (C) 1999-2024 Erick Gallesio <eg@stklos.net>\n")
+             (line2  "Copyright (C) 1999-2026 Erick Gallesio <eg@stklos.net>\n")
              (line3 (format "[~a/~a/~a/~a]\n"
                             (machine-type)
                             (%thread-system)

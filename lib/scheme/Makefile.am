@@ -1,6 +1,6 @@
 # Makefile for the R7RS Scheme standard libraries
 #
-# Copyright © 2021-2024 Erick Gallesio <eg@stklos.net>
+# Copyright © 2021-2026 Erick Gallesio <eg@stklos.net>
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -73,6 +73,7 @@ R7_OBJS =  base.ostk            \
 # ----------------------------------------------------------------------
 LARGE_STK  = stream.stk     \
              box.stk        \
+             charset.stk    \
              set.stk        \
              list-queue.stk \
              hash-table.stk \
@@ -83,11 +84,13 @@ LARGE_STK  = stream.stk     \
              regex.stk      \
              text.stk       \
              division.stk   \
-             bitwise.stk
+             bitwise.stk    \
+             rlist.stk
 
 
 LARGE_OBJS = stream.ostk     \
              box.ostk        \
+             charset.ostk    \
              set.ostk        \
              list-queue.ostk \
              hash-table.ostk \
@@ -100,18 +103,19 @@ LARGE_OBJS = stream.ostk     \
              division.ostk   \
              bitwise.ostk
 
-LARGE_C     = list.c      ilist.c     flonum.c     sort.c     vector.c     bytevector.c \
-              charset.c
-LARGE_C_STK = list.stk    ilist.stk   flonum.stk   sort.stk   vector.stk   bytevector.stk \
-              charset.stk
-LARGE_SHOBJ = list.$(SO)  ilist.$(SO) flonum.$(SO) sort.$(SO) vector.$(SO) bytevector.$(SO) \
-              charset.$(SO)
+LARGE_C     = list.c      ilist.c     flonum.c     sort.c     vector.c \
+              bytevector.c rlist.c
+LARGE_C_STK = list.stk        ilist.stk   flonum.stk   sort.stk   vector.stk   \
+              bytevector.stk  rlist.stk
+LARGE_SHOBJ = list.$(SO)       ilist.$(SO) flonum.$(SO) sort.$(SO) vector.$(SO) \
+              bytevector.$(SO) rlist.$(SO)
+
 
 
 #----------------------------------------------------------------------
 SRC_STK     = $(R7_STK) $(LARGE_STK)   $(LARGE_C_STK)
 SRC_C_STK   = $(LARGE_C_STK)
-scheme_OBJS = $(R7_OBJS) $(LARGE_OBJS)
+scheme_OBJS = $(R7_OBJS) $(LARGE_OBJS) $(LARGE_SHOBJ)
 
 SOURCES = $(SRC_STK) $(LARGE_C)
 
@@ -134,7 +138,7 @@ SUFFIXES = .stk .ostk .stk -incl.c .$(SO) .c
 	@CC@ @CFLAGS@ @CPPFLAGS@ @STKCFLAGS@ @SH_COMP_FLAGS@ \
 		-I../../src @GCINC@ @GMPINC@ -c -o $*.o $*.c
 	@SH_LOADER@ @SH_LOAD_FLAGS@ @LDFLAGS@ -o $*.$(SO) $*.o @DLLIBS@
-	@/bin/rm -f $*.o
+	@rm -f $*.o
 
 
 #======================================================================
@@ -146,33 +150,35 @@ SUFFIXES = .stk .ostk .stk -incl.c .$(SO) .c
 #
 #
 # $(DEPS):
-# 	(cd ../srfi; $(MAKE)  `basename $@`)
+# 	(cd ../srfi && $(MAKE)  `basename $@`)
 
 
 stream.ostk:     ../streams/primitive.ostk ../streams/derived.ostk
 
-../streams/derived.ostk ../streams/primitive.ostk:
-	(cd ../streams; $(MAKE) $@)
+../streams/derived.ostk:
+	(cd ../streams && $(MAKE) derived.ostk)
+
+../streams/primitive.ostk:
+	(cd ../streams && $(MAKE) primitive.ostk)
 
 set.ostk: ../srfi/69.ostk comparator.ostk
 
 charset.stk: ../srfi/217.ostk
-charset.$(SO): charset-incl.c
-charset-incl.c: charset.stk
+
 
 
 ../srfi/69.ostk:
-	(cd ../srfi; $(MAKE) 69.ostk)
+	(cd ../srfi && $(MAKE) 69.ostk)
 ../srfi/128.ostk:
-	(cd ../srfi; $(MAKE) 128.ostk)
+	(cd ../srfi && $(MAKE) 128.ostk)
 ../srfi/129.ostk:
-	(cd ../srfi; $(MAKE) 129.ostk)
+	(cd ../srfi && $(MAKE) 129.ostk)
 ../srfi/60.ostk:
-	(cd ../srfi; $(MAKE) 60.ostk)
+	(cd ../srfi && $(MAKE) 60.ostk)
 ../srfi/217.ostk:
-	(cd ../srfi; $(MAKE) 217.ostk)
+	(cd ../srfi && $(MAKE) 217.ostk)
 ../stklos/itrie.$(SO):
-	(cd ../stklos; $(MAKE) itrie.$(SO))
+	(cd ../stklos && $(MAKE) itrie.$(SO))
 
 
 bytevector.$(SO): bytevector-incl.c bytevector.c
@@ -186,46 +192,60 @@ ilist-incl.c: comparator.ostk
 flonum.$(SO): flonum-incl.c
 flonum-incl.c: flonum.stk
 
+rlist.$(SO): rlist-incl.c
+rlist-incl.c: rlist.stk
+
+
 sort.$(SO): sort-incl.c
 sort-incl.c: sort.stk
 
 vector.$(SO): vector-incl.c
 vector-incl.c: vector.stk
 
-charset.$(SO): charset-incl.c
-charset-incl.c: charset.stk
+rlist.$(SO): rlist-incl.c
+rlist-incl.c: rlist.stk
+
 
 hash-table.ostk: comparator.ostk
 ideque.ostk: generator.ostk list.$(SO)
 text.ostk: ../srfi/129.ostk
 bitwise.ostk: ../srfi/60.ostk
 regex.ostk: regex/boundary.stk hash-table.ostk list.$(SO) \
-            charset.$(SO) bitwise.ostk
+            charset.ostk bitwise.ostk
+
+
+list-inc.c:       list.stk
+ilist-inc.c:      ilist.stk
+flonum-inc.c:     flonum.stk
+sort-inc.c:       sort.stk
+vector-inc.c:     vector.stk
+bytevector-inc.c: bytevector.stk
+
 
 
 # ======================================================================
 install-sources:
 	@for i in $(SUBDIRS) ;do \
-	   (cd $$i; $(MAKE) install-sources)\
+	   (cd $$i && $(MAKE) install-sources)\
 	done
 	cp $(scheme_sources) $(schemedir)
 
 install-data-hook:
-	(cd regex; $(MAKE) install)
+	(cd regex && $(MAKE) install)
 clean:
-	(cd vector; $(MAKE) clean)
-	(cd regex; $(MAKE) clean)
+	(cd vector && $(MAKE) clean)
+	(cd regex && $(MAKE) clean)
 	rm -f $(scheme_OBJS) *-incl.c *~
 
 distclean: clean
-	(cd vector; $(MAKE) distclean)
-	(cd regex; $(MAKE) distclean)
-	/bin/rm -f Makefile
+	(cd vector && $(MAKE) distclean)
+	(cd regex && $(MAKE) distclean)
+	rm -f Makefile
 
 uninstall-hook:
-	(cd vector; $(MAKE) uninstall)
-	(cd regex; $(MAKE) uninstall)
-	(cd $(schemedir); rm -f $(scheme_sources))
+	(cd vector && $(MAKE) uninstall)
+	(cd regex && $(MAKE) uninstall)
+	(cd $(schemedir) && rm -f $(scheme_sources)) || true
 	rmdir $(schemedir) || true
 
 doc:

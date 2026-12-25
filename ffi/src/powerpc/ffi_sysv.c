@@ -1,6 +1,6 @@
 /* -----------------------------------------------------------------------
    ffi_sysv.c - Copyright (C) 2013 IBM
-                Copyright (C) 2011 Anthony Green
+                Copyright (C) 2011, 2026 Anthony Green
                 Copyright (C) 2011 Kyle Moffett
                 Copyright (C) 2008 Red Hat, Inc
                 Copyright (C) 2007, 2008 Free Software Foundation, Inc
@@ -29,6 +29,8 @@
    ----------------------------------------------------------------------- */
 
 #include "ffi.h"
+#include <tramp.h>
+#include <stdlib.h>
 
 #ifndef POWERPC64
 #include "ffi_common.h"
@@ -36,9 +38,17 @@
 
 
 /* About the SYSV ABI.  */
-#define ASM_NEEDS_REGISTERS 6
+/* Words ffi_call_SYSV keeps above the GPR save area: r28-r31, the
+   closure pointer, and padding.  Keep the total of this and the GPR and
+   FPR save areas a multiple of 16 bytes, as copied structures go
+   directly below and must be 16-byte aligned.  */
+#define ASM_NEEDS_REGISTERS 8
 #define NUM_GPR_ARG_REGISTERS 8
 #define NUM_FPR_ARG_REGISTERS 8
+
+/* Internal type for an eight-word complex value, i.e. _Complex long double
+   with a 128-bit long double.  */
+#define FFI_TYPE_UINT256 (FFI_TYPE_LAST + 1)
 
 
 #if HAVE_LONG_DOUBLE_VARIANT && FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
@@ -56,6 +66,12 @@ ffi_prep_types_sysv (ffi_abi abi)
       ffi_type_longdouble.size = 16;
       ffi_type_longdouble.alignment = 16;
     }
+#ifdef FFI_TARGET_HAS_COMPLEX_TYPE
+  /* _Complex long double is two halves of whatever long double just
+     became, so keep its size and alignment in step.  */
+  ffi_type_complex_longdouble.size = 2 * ffi_type_longdouble.size;
+  ffi_type_complex_longdouble.alignment = ffi_type_longdouble.alignment;
+#endif
 }
 #endif
 
@@ -85,6 +101,50 @@ translate_float (int abi, int type)
 #endif
     }
   return type;
+}
+
+/* Transform a type to the type that is passed and returned the same way.
+   Complex values always go in GPRs, never in FPRs, even with hard float:
+   GCC does not split them for this ABI but passes each one as a single
+   item of as many words as it needs, just like an integer of that size.  */
+static int
+translate_type (int abi, const ffi_type *t)
+{
+  if (t->type != FFI_TYPE_COMPLEX)
+    return translate_float (abi, t->type);
+
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+  /* ffi_prep_types_sysv resizes ffi_type_complex_longdouble for the abi
+     of the most recent ffi_prep_cif, but this also runs at call and
+     closure time for a cif that may have been prepared for the other
+     long double width.  Decide from the abi, as translate_float does,
+     so that the frame is filled with as many words as were budgeted.  */
+  if (t->elements[0]->type == FFI_TYPE_LONGDOUBLE)
+    return ((abi & FFI_SYSV_LONG_DOUBLE_128) != 0
+	    ? FFI_TYPE_UINT256 : FFI_TYPE_UINT128);
+#endif
+
+  switch (t->size)
+    {
+    case 2:
+      /* _Complex char.  */
+      return FFI_TYPE_UINT16;
+    case 4:
+      /* _Complex short.  */
+      return FFI_TYPE_UINT32;
+    case 8:
+      /* float and int _Complex: two words, like long long.  */
+      return FFI_TYPE_UINT64;
+    case 16:
+      /* double and long long _Complex.  */
+      return FFI_TYPE_UINT128;
+    case 32:
+      /* 128-bit long double _Complex.  */
+      return FFI_TYPE_UINT256;
+    default:
+      FFI_ASSERT (0);
+      return FFI_TYPE_STRUCT;
+    }
 }
 
 /* Perform machine dependent cif processing */
@@ -119,7 +179,7 @@ ffi_prep_cif_sysv_core (ffi_cif *cif)
      - long doubles (if not equivalent to double) are returned in
      fpr1,fpr2 for Linux and as for large structs for SysV.  */
 
-  type = translate_float (cif->abi, type);
+  type = translate_type (cif->abi, cif->rtype);
 
   switch (type)
     {
@@ -138,12 +198,22 @@ ffi_prep_cif_sysv_core (ffi_cif *cif)
 #endif
       break;
 
+    case FFI_TYPE_UINT256:
+      flags |= FLAG_RETURNS_256BITS;
+      /* Fall through.  */
     case FFI_TYPE_UINT128:
       flags |= FLAG_RETURNS_128BITS;
       /* Fall through.  */
     case FFI_TYPE_UINT64:
     case FFI_TYPE_SINT64:
       flags |= FLAG_RETURNS_64BITS;
+      break;
+
+    case FFI_TYPE_UINT16:
+      /* A _Complex char is returned right-justified in r3, like a small
+	 struct.  Use the small struct bounce buffer to extract it.  */
+      if (cif->rtype->type == FFI_TYPE_COMPLEX)
+	flags |= FLAG_RETURNS_SMST;
       break;
 
     case FFI_TYPE_STRUCT:
@@ -174,9 +244,8 @@ ffi_prep_cif_sysv_core (ffi_cif *cif)
      Stuff on the stack needs to keep proper alignment.  */
   for (ptr = cif->arg_types, i = cif->nargs; i > 0; i--, ptr++)
     {
-      unsigned short typenum = (*ptr)->type;
-
-      typenum = translate_float (cif->abi, typenum);
+      unsigned short typenum = translate_type (cif->abi, *ptr);
+      unsigned nwords;
 
       switch (typenum)
 	{
@@ -222,16 +291,19 @@ ffi_prep_cif_sysv_core (ffi_cif *cif)
 #endif
 	  break;
 
+	case FFI_TYPE_UINT256:
 	case FFI_TYPE_UINT128:
 	  /* A long double in FFI_LINUX_SOFT_FLOAT can use only a set
 	     of four consecutive gprs. If we do not have enough, we
-	     have to adjust the gpr_count value.  */
-	  if (gpr_count >= NUM_GPR_ARG_REGISTERS - 3)
+	     have to adjust the gpr_count value.  Complex values of four
+	     or eight words are passed the same way.  */
+	  nwords = typenum == FFI_TYPE_UINT256 ? 8 : 4;
+	  if (gpr_count > NUM_GPR_ARG_REGISTERS - nwords)
 	    gpr_count = NUM_GPR_ARG_REGISTERS;
 	  if (gpr_count >= NUM_GPR_ARG_REGISTERS)
-	    stack_count += 4;
+	    stack_count += nwords;
 	  else
-	    gpr_count += 4;
+	    gpr_count += nwords;
 	  break;
 
 	case FFI_TYPE_UINT64:
@@ -354,6 +426,8 @@ ffi_prep_cif_sysv (ffi_cif *cif)
    |--------------------------------------------|<+ <<<	on entry to
    |   Saved r28-r31			4*4	| |	ffi_call_SYSV
    |--------------------------------------------| |
+   |   Closure pointer, padding		4*4	| |
+   |--------------------------------------------| |
    |   GPR registers r3-r10		8*4	| |	ffi_call_SYSV
    |--------------------------------------------| |
    |   FPR registers f1-f8 (optional)	8*8	| |
@@ -424,7 +498,7 @@ ffi_prep_args_SYSV (extended_cif *ecif, unsigned *const stack)
     float **f;
     double **d;
   } p_argv;
-  size_t struct_copy_size;
+  size_t struct_copy_size, struct_size;
   unsigned gprvalue;
 
   stacktop.c = (char *) stack + bytes;
@@ -456,9 +530,8 @@ ffi_prep_args_SYSV (extended_cif *ecif, unsigned *const stack)
        i > 0;
        i--, ptr++, p_argv.v++)
     {
-      unsigned int typenum = (*ptr)->type;
-
-      typenum = translate_float (ecif->cif->abi, typenum);
+      unsigned int typenum = translate_type (ecif->cif->abi, *ptr);
+      unsigned int ii, nwords;
 
       /* Now test the translated value */
       switch (typenum)
@@ -516,16 +589,18 @@ ffi_prep_args_SYSV (extended_cif *ecif, unsigned *const stack)
 	  break;
 #endif /* have FPRs */
 
+	case FFI_TYPE_UINT256:
 	case FFI_TYPE_UINT128:
 	  /* The soft float ABI for long doubles works like this, a long double
 	     is passed in four consecutive GPRs if available.  A maximum of 2
 	     long doubles can be passed in gprs.  If we do not have 4 GPRs
-	     left, the long double is passed on the stack, 4-byte aligned.  */
-	  if (gpr_base.u >= gpr_end.u - 3)
+	     left, the long double is passed on the stack, 4-byte aligned.
+	     Complex values of four or eight words are passed the same way.  */
+	  nwords = typenum == FFI_TYPE_UINT256 ? 8 : 4;
+	  if (gpr_base.u > gpr_end.u - nwords)
 	    {
-	      unsigned int ii;
 	      gpr_base.u = gpr_end.u;
-	      for (ii = 0; ii < 4; ii++)
+	      for (ii = 0; ii < nwords; ii++)
 		{
 		  unsigned int int_tmp = (*p_argv.ui)[ii];
 		  *next_arg.u++ = int_tmp;
@@ -533,8 +608,7 @@ ffi_prep_args_SYSV (extended_cif *ecif, unsigned *const stack)
 	    }
 	  else
 	    {
-	      unsigned int ii;
-	      for (ii = 0; ii < 4; ii++)
+	      for (ii = 0; ii < nwords; ii++)
 		{
 		  unsigned int int_tmp = (*p_argv.ui)[ii];
 		  *gpr_base.u++ = int_tmp;
@@ -566,13 +640,21 @@ ffi_prep_args_SYSV (extended_cif *ecif, unsigned *const stack)
 	  break;
 
 	case FFI_TYPE_STRUCT:
-	  struct_copy_size = ((*ptr)->size + 15) & ~0xF;
+	  struct_size = (*ptr)->size;
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	  /* A long double is only passed like a struct when it is 128 bits,
+	     whatever the most recent ffi_prep_cif made of
+	     ffi_type_longdouble.  */
+	  if ((*ptr)->type == FFI_TYPE_LONGDOUBLE)
+	    struct_size = 16;
+#endif
+	  struct_copy_size = (struct_size + 15) & ~0xF;
 	  copy_space.c -= struct_copy_size;
-	  memcpy (copy_space.c, *p_argv.c, (*ptr)->size);
+	  memcpy (copy_space.c, *p_argv.c, struct_size);
 
 	  gprvalue = (unsigned long) copy_space.c;
 
-	  FFI_ASSERT (copy_space.c > next_arg.c);
+	  FFI_ASSERT (copy_space.c >= next_arg.c);
 	  FFI_ASSERT (flags & FLAG_ARG_NEEDS_COPY);
 	  goto putgpr;
 
@@ -636,25 +718,34 @@ ffi_prep_closure_loc_sysv (ffi_closure *closure,
 			   void *user_data,
 			   void *codeloc)
 {
-  unsigned int *tramp;
-
   if (cif->abi < FFI_SYSV || cif->abi >= FFI_LAST_ABI)
     return FFI_BAD_ABI;
 
-  tramp = (unsigned int *) &closure->tramp[0];
-  tramp[0] = 0x7c0802a6;  /*   mflr    r0 */
-  tramp[1] = 0x429f0005;  /*   bcl     20,31,.+4 */
-  tramp[2] = 0x7d6802a6;  /*   mflr    r11 */
-  tramp[3] = 0x7c0803a6;  /*   mtlr    r0 */
-  tramp[4] = 0x800b0018;  /*   lwz     r0,24(r11) */
-  tramp[5] = 0x816b001c;  /*   lwz     r11,28(r11) */
-  tramp[6] = 0x7c0903a6;  /*   mtctr   r0 */
-  tramp[7] = 0x4e800420;  /*   bctr */
-  *(void **) &tramp[8] = (void *) ffi_closure_SYSV; /* function */
-  *(void **) &tramp[9] = codeloc;                   /* context */
+#ifdef FFI_EXEC_STATIC_TRAMP
+  if (ffi_tramp_is_present(closure))
+    {
+      /* Initialize the static trampoline's parameters. */
+      void (*dest)(void) = ffi_closure_SYSV;
+      ffi_tramp_set_parms (closure->ftramp, dest, closure);
+    }
+  else
+#endif
+    {
+      unsigned int *tramp = (unsigned int *) &closure->tramp[0];
+      tramp[0] = 0x7c0802a6;  /*   mflr    r0 */
+      tramp[1] = 0x429f0005;  /*   bcl     20,31,.+4 */
+      tramp[2] = 0x7d6802a6;  /*   mflr    r11 */
+      tramp[3] = 0x7c0803a6;  /*   mtlr    r0 */
+      tramp[4] = 0x800b0018;  /*   lwz     r0,24(r11) */
+      tramp[5] = 0x816b001c;  /*   lwz     r11,28(r11) */
+      tramp[6] = 0x7c0903a6;  /*   mtctr   r0 */
+      tramp[7] = 0x4e800420;  /*   bctr */
+      *(void **) &tramp[8] = (void *) ffi_closure_SYSV; /* function */
+      *(void **) &tramp[9] = codeloc;			/* context */
 
-  /* Flush the icache.  */
-  flush_icache ((char *)tramp, (char *)codeloc, 8 * 4);
+      /* Flush the icache.  */
+      flush_icache ((char *)tramp, (char *)codeloc, 8 * 4);
+    }
 
   closure->cif = cif;
   closure->fun = fun;
@@ -698,14 +789,14 @@ ffi_closure_helper_SYSV (ffi_cif *cif,
   avalue = alloca (cif->nargs * sizeof (void *));
 
   /* First translate for softfloat/nonlinux */
-  rtypenum = translate_float (cif->abi, rtypenum);
+  rtypenum = translate_type (cif->abi, cif->rtype);
 
   /* Copy the caller's structure return value address so that the closure
      returns the data directly to the caller.
      For FFI_SYSV the result is passed in r3/r4 if the struct size is less
-     or equal 8 bytes.  */
-  if (rtypenum == FFI_TYPE_STRUCT
-      && !((cif->abi & FFI_SYSV_STRUCT_RET) != 0 && size <= 8))
+     or equal 8 bytes.  Use the decision ffi_prep_cif_sysv_core recorded:
+     cif->rtype->size may have changed since for a long double.  */
+  if ((cif->flags & FLAG_RETVAL_REFERENCE) != 0)
     {
       rvalue = (void *) *pgr;
       ng++;
@@ -718,10 +809,9 @@ ffi_closure_helper_SYSV (ffi_cif *cif,
 
   /* Grab the addresses of the arguments from the stack frame.  */
   while (i < avn) {
-    unsigned short typenum = arg_types[i]->type;
-
     /* We may need to handle some values depending on ABI.  */
-    typenum = translate_float (cif->abi, typenum);
+    unsigned short typenum = translate_type (cif->abi, arg_types[i]);
+    long nwords;
 
     switch (typenum)
       {
@@ -785,20 +875,23 @@ ffi_closure_helper_SYSV (ffi_cif *cif,
 # endif
 #endif
 
+      case FFI_TYPE_UINT256:
       case FFI_TYPE_UINT128:
 	/* Test if for the whole long double, 4 gprs are available.
-	   otherwise the stuff ends up on the stack.  */
-	if (ng < NUM_GPR_ARG_REGISTERS - 3)
+	   otherwise the stuff ends up on the stack.  The same holds
+	   for complex values of four or eight words.  */
+	nwords = typenum == FFI_TYPE_UINT256 ? 8 : 4;
+	if (ng <= NUM_GPR_ARG_REGISTERS - nwords)
 	  {
 	    avalue[i] = pgr;
-	    pgr += 4;
-	    ng += 4;
+	    pgr += nwords;
+	    ng += nwords;
 	  }
 	else
 	  {
 	    avalue[i] = pst;
-	    pst += 4;
-	    ng = 8+4;
+	    pst += nwords;
+	    ng = NUM_GPR_ARG_REGISTERS;
 	  }
 	break;
 
@@ -911,13 +1004,77 @@ ffi_closure_helper_SYSV (ffi_cif *cif,
 
   /* Tell ffi_closure_SYSV how to perform return type promotions.
      Because the FFI_SYSV ABI returns the structures <= 8 bytes in
-     r3/r4 we have to tell ffi_closure_SYSV how to treat them.  We
-     combine the base type FFI_SYSV_TYPE_SMALL_STRUCT with the size of
-     the struct less one.  We never have a struct with size zero.
-     See the comment in ffitarget.h about ordering.  */
-  if (rtypenum == FFI_TYPE_STRUCT
-      && (cif->abi & FFI_SYSV_STRUCT_RET) != 0 && size <= 8)
-    return FFI_SYSV_TYPE_SMALL_STRUCT - 1 + size;
-  return rtypenum;
+     r3/r4 we have to tell ffi_closure_SYSV how to treat them. */
+  switch (rtypenum)
+    {
+    case FFI_TYPE_VOID:
+      return PPC_LD_NONE;
+    case FFI_TYPE_FLOAT:
+      return PPC_LD_F32;
+    case FFI_TYPE_DOUBLE:
+      return PPC_LD_F64;
+#if FFI_TYPE_DOUBLE != FFI_TYPE_LONGDOUBLE
+    case FFI_TYPE_LONGDOUBLE:
+      return PPC_LD_F128;
+#endif
+    case FFI_TYPE_UINT8:
+      return PPC_LD_U8;
+    case FFI_TYPE_SINT8:
+      return PPC_LD_S8;
+    case FFI_TYPE_UINT16:
+      if (cif->rtype->type == FFI_TYPE_COMPLEX)
+	{
+	  /* A _Complex char is returned right-justified in r3.  */
+	  unsigned int word = 0;
+#ifdef __LITTLE_ENDIAN__
+	  memcpy (&word, rvalue, 2);
+#else
+	  memcpy ((char *) &word + 2, rvalue, 2);
+#endif
+	  *(unsigned int *) rvalue = word;
+	  return PPC_LD_U32;
+	}
+      return PPC_LD_U16;
+    case FFI_TYPE_SINT16:
+      return PPC_LD_S16;
+    case FFI_TYPE_UINT32:
+      return PPC_LD_U32;
+    case FFI_TYPE_INT:
+    case FFI_TYPE_SINT32:
+      return PPC_LD_S32;
+    case FFI_TYPE_POINTER:
+      return PPC_LD_PTR;
+    case FFI_TYPE_UINT64:
+    case FFI_TYPE_SINT64:
+      return PPC_LD_I64;
+    case FFI_TYPE_UINT128:
+      return PPC32_LD_R3R6;
+    case FFI_TYPE_UINT256:
+      return PPC32_LD_R3R10;
+    case FFI_TYPE_STRUCT:
+      if ((cif->flags & FLAG_RETURNS_SMST) != 0)
+	switch (size)
+	  {
+	  case 1:
+	    return PPC32_SYSV_LD_STRUCT_1;
+	  case 2:
+	    return PPC32_SYSV_LD_STRUCT_2;
+	  case 3:
+	    return PPC32_SYSV_LD_STRUCT_3;
+	  case 4:
+	    return PPC_LD_U32;
+	  case 5:
+	    return PPC32_SYSV_LD_STRUCT_5;
+	  case 6:
+	    return PPC32_SYSV_LD_STRUCT_6;
+	  case 7:
+	    return PPC32_SYSV_LD_STRUCT_7;
+	  case 8:
+	    return PPC_LD_I64;
+	  }
+      return PPC_LD_NONE;
+    default:
+      abort();
+    }
 }
 #endif

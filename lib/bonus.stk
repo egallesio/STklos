@@ -1,6 +1,6 @@
 ;;;;
 ;;;;
-;;;; Copyright © 2000-2024 Erick Gallesio <eg@stklos.net>
+;;;; Copyright © 2000-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -24,13 +24,16 @@
 
 
 (export read-chars read-chars! display-shared gensym
-        macro-expand macro-expand*
+        macro-expand macro-expand* unquote unquote-splicing
+        ... => _ else
         improper-list?
-        remove remove! delete delete!
-        every any
+        delete delete!
         call-with-input-string call-with-output-string
+        read-case-sensitive
         open-input-virtual open-output-virtual
-        read-from-string eval-from-string
+        define-read-directive
+        read-from-string read-from-string-ci
+        eval-from-string eval-from-string-ci
         command-line program-name
         create-directories ensure-directories-exist
         posix-error? posix-error-name posix-error-message
@@ -47,7 +50,6 @@
         ansi-color ansi-color-protect do-color
         port->string port->sexp-list port->string-list
         print printerr eprintf printf fprintf
-        declare-new-error
         exec exec-list die
         decompose-file-name dirname basename file-separator
         make-path file-suffix file-prefix
@@ -137,7 +139,7 @@ doc>
  * (macro-expand '(car bar))  => (car bar)
  * @end lisp
  *
- * |macro-expand| returns the *full* macro expansion of |form|, that is it repeats
+ * |macro-expand*| returns the *full* macro expansion of |form|, that is it repeats
  * the macro-expansion, while the expanded form contains macro calls.
  *
  * @lisp
@@ -157,6 +159,33 @@ doc>
     (if (equal? new exp)
         exp
         (macro-expand* new))))
+
+
+;;
+;; Quasiquote friends
+;;
+(define-macro (unquote . e)
+  (syntax-error "unquote cannot be used outside of quasiquote in form ~S"
+                (cons 'unquote e)))
+
+(define-macro (unquote-splicing . e)
+  (syntax-error "unquote-splicing cannot be used outside of quasiquote in form ~S"
+                (cons 'unquote-splicing e)))
+
+;;
+;; auxiliary syntax
+;;
+(define-macro (...  . args)
+  (syntax-error "auxiliary syntax '...' cannot be used here ~s" (cons '... args)))
+
+(define-macro (=>  . args)   ;;  FIXME: it breaks SRFI 61
+  (syntax-error "auxiliary syntax '=>' cannot be used here ~s" (cons '=> args)))
+
+(define-macro (_  . args)
+  (syntax-error "auxiliary syntax '_' cannot be used here ~s" (cons '_ args)))
+
+(define-macro (else  . args)
+  (syntax-error "auxiliary syntax 'else' cannot be used here ~s" (cons 'else args)))
 
 ;;;
 ;;; List functions
@@ -182,25 +211,6 @@ doc>
 (define (improper-list? lst)
   (and (pair? lst)
        (not (list? lst))))
-
-
-#|
-<doc EXT remove remove!
- * (remove pred list)
- *
- * |Remove| returns |list| without the elements that satisfy predicate |pred|:
- * @l
- * The list is not disordered -- elements that appear in the result list occur
- * in the same order as they occur in the argument list. |Remove!| does the
- * same job than |remove| by physically modifying its |list| argument
- * @lisp
- * (remove even? '(0 7 8 8 43 -4)) => (7 43)
- * @end lisp
-doc>
-|#
-(define (remove  pred l) (filter  (lambda (x) (not (pred x))) l))
-(define (remove! pred l) (filter! (lambda (x) (not (pred x))) l))
-
 
 #|
 <doc EXT delete delete!
@@ -231,120 +241,10 @@ doc>
 doc>
 |#
 (define (delete  x l :optional (comp equal?))
-  (filter  (lambda (y) (not (comp x y))) l))
+  (remove  (lambda (y) (comp x y)) l))
 
 (define (delete! x l :optional (comp equal?))
-  (filter! (lambda (y) (not (comp x y))) l))
-
-
-#|
-<doc EXT every
- * (every pred list1 list2 ...)
- *
- * |every| applies the predicate |pred| across the lists, returning true if
- * the predicate returns true on every application.
- * @l
- * If there are n list arguments |list1| ... |listn|, then |pred| must be
- * a procedure taking n arguments and returning a boolean result.
- * @l
- * |every| applies pred to the first elements of the |listi| parameters. If
- * this application returns false, every immediately returns `#f`.
- * Otherwise, it iterates, applying |pred| to the second elements of the |listi|
- * parameters, then the third, and so forth. The iteration stops when a
- * false value is produced or one of the lists runs out of values.
- * In the latter case, |every| returns the true value produced by its final
- * application of pred. The application of pred to the last element of the
- * lists is a tail call.
- * @l
- * If one of the |listi| has no elements, |every| simply returns `#t`.
- * @l
- * Like |any|, |every|'s name does not end with a question mark -- this is to
- * indicate that it does not return a simple boolean (`#t` or `#f`), but a
- * general value.
-doc>
-|#
-(define (every pred l . others)         ;; compatible with SRFI-1
-  (unless (procedure? pred)
-    (error 'every "bad procedure" pred))
-
-  (if (null? others)
-      ;; EVERY called with mono argument predicate
-      (letrec ((every (lambda (l)
-                        (cond
-                         ((null? l)        #t)
-                         ((null? (cdr l)) (pred (car l)))
-                         (else            (and  (pred (car l))
-                                                (every (cdr l))))))))
-        (every l))
-
-      ;; General case
-      (letrec ((every (lambda (l last)
-                        (if (memq '() l)
-                            last
-                            (let ((cars  (map car l))
-                                  (cdrs (map cdr l)))
-                              (if (memq '() cdrs)
-                                  (apply pred cars)
-                                  (let ((res (apply pred cars)))
-                                    (and res
-                                         (every cdrs res)))))))))
-        (every (cons l others) #t))))
-
-#|
-<doc EXT any
- * (any pred list1 list2 ...)
- *
- * |any| applies the predicate across the lists, returning true if the
- * predicate returns true on any application.
- *
- * If there are n list arguments |list1| ... |listn|, then |pred| must be
- * a procedure taking n arguments.
- *
- * |any| applies |pred| to the first elements of the |listi| parameters. If
- * this application returns a true value, |any| immediately returns that value.
- * Otherwise, it iterates, applying |pred| to the second elements of the |listi|
- * parameters, then the third, and so forth. The iteration stops when a true
- * value is produced or one of the lists runs out of values; in the latter case,
- * any returns `#f`. The application of |pred| to the last element of the
- * lists is a tail call.
- *
- * Like |every|, |any|'s name does not end with a question mark -- this is
- * to indicate that it does not return a simple boolean (`#t` or `#f`), but
- * a general value.
- *
- * @lisp
- * (any integer? '(a 3 b 2.7))   => #t
- * (any integer? '(a 3.1 b 2.7)) => #f
- * (any < '(3 1 4 1 5)
- *        '(2 7 1 8 2))          => #t
- * @end lisp
-doc>
-|#
-(define (any pred l . others)           ;; compatible with SRFI-1
-  (unless (procedure? pred)
-    (error 'any "bad procedure" pred))
-
-  (if (null? others)
-      ;; ANY called with mono argument predicate
-      (letrec ((any (lambda (l)
-                      (cond
-                       ((null? l)       #f)
-                       ((null? (cdr l)) (pred (car l)))
-                       (else            (or (pred (car l))
-                                            (any (cdr l))))))))
-        (any l))
-      ;; General case
-      (letrec ((any (lambda (l last)
-                      (if (memq '() l)
-                          last
-                          (let ((cars  (map car l))
-                                (cdrs (map cdr l)))
-                            (if (memq '() cdrs)
-                                (apply pred cars)
-                                (let ((res (apply pred cars)))
-                                  (or res
-                                      (any cdrs res)))))))))
-        (any (cons l others) #f))))
+  (remove! (lambda (y) (comp x y)) l))
 
 
 ;;;
@@ -354,7 +254,7 @@ doc>
 <doc EXT call-with-input-string
  * (call-with-input-string string proc)
  *
- * behaves as |call-with-input-file| except that the port passed to |proc|
+ * behaves as |call-with1-input-file| except that the port passed to |proc|
  * is the sting port obtained from |port|.
  * @lisp
  * (call-with-input-string "123 456"
@@ -388,6 +288,81 @@ doc>
     (close-port port)
     (get-output-string port)))
 
+
+;;;;
+;;;; Read directives
+;;;;
+#|
+<doc EXT define-read-directive
+ * (define-read-directive name expr1 expr2 ...)
+ *
+ * The form |define-read-directive| adds a reading directive that will be recognized
+ * by the reader. The new reading directive will start with a sharp character
+ * ('#') followed by the characters of |name|. When the reader recognizes the read
+ * directive, it executes the sequence of expressions |expr1| |expr2| ...
+ *
+ * NOTE: When the expressions |expr1| |expr2| ..., the thunk functions
+ * |current-port| and  |current-directive| are defined in their
+ * dynamic environment. They can  respectively be used to access the port
+ * where the directive was read and it's name as a string.
+ *
+ * @lisp
+ * (define-read-directive !underscore-numbers    (accept-srfi-169-numbers #t))
+ * (define-read-directive !no-underscore-numbers (accept-srfi-169-numbers #f))
+ *
+ * (list #!underscore-numbers    (symbol? '1_000) (integer? '1_000)
+ *       #!no-underscore-numbers (symbol? '1_000) (integer? '1_000))
+ *                         => (#f #t #t #f)
+ * @end lisp
+doc>
+|#
+(define-macro (define-read-directive name . body)
+  (let* ((port (gensym '_rd))
+         (str  (gensym '_rd))
+         (code `(lambda (,port ,str)
+                  (let ((current-port (lambda() ,port))
+                        (current-directive (lambda() (format "#~a" ,str))))
+                    ,@body))))
+    `(begin
+       ;; Define the code associated to directive both in produced code
+       ;; and in the compiler
+       (when-load-and-compile (%add-read-directive ',name ,code))
+
+       ;; Add the directive code to the .ostk meta-data
+       (when-compile
+        (register-read-directive! ',name ,code)))))
+
+;;;
+;;; Port functions
+;;;
+
+#|
+<doc EXT read-case-sensitive
+ * (read-case-sensitive)
+ * (read-case-sensitive value)
+ *
+ * This parameter object permits to change the default behaviour of
+ * the |read| primitive used on the current input port , when reading a symbol.
+ * If this parameter has a true value a symbol is not converted to a default
+ * case when interned. Since R7RS requires that symbol are case sensitive,
+ * the default value  of this parameter is `#t`.
+ *
+ * [NOTE]
+ * ====
+ * * This parameter works on the current input port only and cannot change
+ *   read beahviour's globally.
+ *
+ * * See also syntax for _<<doc_symbols, special characters>>_ in symbols.
+ * ====
+doc>
+|#
+(define-parameter read-case-sensitive
+  #t
+  (lambda (v)
+    (%port-case-sensitive-set! (current-input-port) v)
+    (%port-case-sensitive (current-input-port))))
+
+
 ;;;
 ;;; Virtual Port functions
 ;;;
@@ -406,15 +381,18 @@ doc>
 ;;;;
 
 #|
-<doc EXT read-from-string
+<doc EXT read-from-string-ci read-from-string
  * (read-from-string str)
  *
  * Performs a read from the given |str|. If |str| is the empty string,
- * an end of file object is returned.
+ * an end of file object is returned. |Read-from-string-ci| uses |read-ci|
+ * to read.
  *
  * @lisp
  * (read-from-string "123 456") => 123
  * (read-from-string "")        => an eof object
+ * (read-from-string "ABC")     => ABC
+ * (read-from-string-ci "ABC")  => abc
  * @end lisp
 doc>
 |#
@@ -424,26 +402,42 @@ doc>
     (close-port p)
     expr))
 
+(define (read-from-string-ci s)
+  (let* ((p    (open-input-string s))
+         (expr (read-ci p)))
+    (close-port p)
+    expr))
+
+
 #|
-<doc EXT eval-from-string
+<doc EXT eval-from-string-ci eval-from-string
  * (eval-from-string str)
  * (eval-from-string str module)
+ * (eval-from-string-ci str)
+ * (eval-from-string-ci str module)
  *
  * Read an expression from |str| and evaluates it with |eval|. If a |module|
  * is passed, the evaluation takes place in the environment of this module.
  * Otherwise, the evaluation takes place in the environment returned by
- * |current-module|.
+ * |current-module|. The primitive |eval-from-string-ci| uses the |read-ci|
+ * to read the form to evaluate.
  * @lisp
  * (define x 10)
  * (define-module M
  *   (define x 100))
  * (eval-from-string "(+ x x)")                   => 20
  * (eval-from-string "(+ x x)" (find-module 'M))  => 200
+ * (eval-from-string "(cons 'A 'B)")              => (A . B)
+ * (eval-from-string-ci "(cons 'A 'B)")           => (a . b)
  * @end lisp
 doc>
 |#
-(define (eval-from-string str :optional env)
+(define (eval-from-string str :optional (env (current-module)))
   (eval (read-from-string str)
+        env))
+
+(define (eval-from-string-ci str :optional (env (current-module)))
+  (eval (read-from-string-ci str)
         env))
 
 
@@ -910,14 +904,12 @@ doc>
  * (let ((T (make-thread (lambda () (make-list 1_000_000) (eprintf "finish\n")))))
  *   (time (thread-start! T) ;; Launch T wich allocate 1_000_1000 cells
  *         (thread-sleep! 3) ;; wait for the child thread to allocate list
- *         (thread-join! T)
- *         100))
+ *         (thread-join! T)))
  * finish
- *     Elapsed time: 33.299 ms
- *     Allocations: 800408 bytes in 10 allocation calls (GC: 0)
- * 100
+ *     Elapsed time: 9.795 ms
+ *     Allocations: 800384 bytes in 8 allocation calls (GC: 0)
  * @end lisp
- * The ten allocations we can see here are for theads bookeeping and are
+ * The eight allocations we can see here are for theads bookeeping and are
  * far from the million cells allocated in thread |T|.
 doc>
 |#
@@ -931,12 +923,12 @@ doc>
           (gc-no       (gensym)))
       `(let ((,counting? (%count-allocations))  ;; save if we are counting allocs
              (,gc-no     (begin (gc) (key-get (%gc-stats) #:gc-no 0)))) ;; and GC count
-         (%thread-allocation-reset!)            ;; reset thread counters
-         (%count-allocations #t)                 ;; count allocations now
+         (%vm-allocation-reset!)                ;; reset thread counters
+         (%count-allocations #t)                ;; count allocations now
          (let* ((,time-start (exact-clock))
                 (,res        (begin ,@args))
-                (,allocs     (%thread-allocation-counter))
-                (,bytes      (%thread-allocation-bytes)))
+                (,allocs     (%vm-allocation-counter))
+                (,bytes      (%vm-allocation-bytes)))
            (eprintf ";    Elapsed time: ~S ms\n"
                     (/ (- (exact-clock) ,time-start) 1000.0))
            (eprintf ";    Allocations: ~S byte~A in ~S allocation call~A (GC: ~A)\n"
@@ -993,9 +985,7 @@ doc>
       (if (pair? code)
           (if (and (eq? (car code) '->) (= (length code) 2))
               (let ((t (assq (cadr code) tags)))
-                (if t
-                    `(%%goto ,(cdr t))
-                    code))
+                (if t `(#%goto ,(cdr t)) code))
               (map replace code))
           code))
 
@@ -1013,7 +1003,7 @@ doc>
 
     (let ((new-body (map (lambda (x)
                            (if (keyword? x)
-                               `(%%label ,(cdr (assq x tags)))
+                               `(#%label ,(cdr (assq x tags)))
                                (replace x)))
                          body)))
       (verify new-body)
@@ -1143,19 +1133,25 @@ doc>
     (if (fixnum? count)
         ;; We can compute the number of loops at compile time and produce
         ;; simpler code. We can also use fx functions.
-        (if (and (= it 1) (positive? count))
-            ;; No loop unrolling
-            `(let ((,c ,count)) ,(%repeat c body #t))
-            ;; Unroll the loop.
-            (let ((valq (quotient count it))
-                  (valr (remainder count it)))
-               `(begin
-                  ,(if (positive? valq) ;; We have a "big" loop
-                      `(let ((,q ,valq)) ,(%repeat q inside #t))
-                      `(void))
-                  ,(if (positive? valr);; we have a "small" loop
-                       `(let ((,r ,valr)) ,(%repeat r body #t))
-                       `(void)))))
+        (cond ((not (positive? count))
+               '(void))
+              ((= it 1)
+               ;; No loop unrolling
+               `(let ((,c ,count)) ,(%repeat c body #t)))
+              ((<= count it)
+               ;; No iteration structure needed; just repeat the call
+               `(begin ,@(%multiply-list body count) (void)))
+              (else
+               ;; Unroll the loop.
+               (let ((valq (quotient count it))
+                     (valr (remainder count it)))
+                 `(begin
+                    ,(if (positive? valq) ;; We have a "big" loop
+                         `(let ((,q ,valq)) ,(%repeat q inside #t))
+                         `(void))
+                    ,(if (positive? valr);; we have a "small" loop
+                         `(let ((,r ,valr)) ,(%repeat r body #t))
+                         `(void))))))
         ;; count is not a fixnum.  Compute modulo and reminder at runtime
         (if (= it 1)
             ;; No loop unrolling.
@@ -1179,8 +1175,8 @@ doc>
   `(tagbody
     #:top
     (when ,test
-      (begin ,@body
-             (-> #:top)))))
+      ,@body
+      (-> #:top))))
 
 #|
 <doc EXT-SYNTAX until
@@ -1194,16 +1190,16 @@ doc>
   `(tagbody
     #:top
     (unless ,test
-      (begin ,@body
-             (-> #:top)))))
+      ,@body
+      (-> #:top))))
 
 #|
 <doc EXT 1+ 1-
- * (1+ x)
- * (1- x)
+ * (1+ z)
+ * (1- z)
  *
- * These procedures return |x| plus one and |x| minus one, respectively. Note that
- * the value of |x| is not changed.
+ * These procedures return |z| plus one and |z| minus one, respectively. Note that
+ * the value of |z| is not changed.
  *
  * @lisp
  * (define x 10)
@@ -1211,11 +1207,14 @@ doc>
  * x               => 10
  * (1- x)          => 9
  * x               => 10
+ * (1+ 0.5-2i)     => 1.5-2i
+ * (1+ 1/2+0.0i)   => 3/2+0.0i
+ *  (1+ 2.5-1i)    => 3.5-1i
  * @end lisp
 doc>
 |#
-(define (1+ x) (+ x 1))
-(define (1- x) (- x 1))
+(define (1+ z) (+ z 1))
+(define (1- z) (- z 1))
 
 
 #|
@@ -1245,47 +1244,53 @@ doc>
  * @end lisp
 doc>
 |#
-(define (%make-inc-dec-push-body place func val)
+(define (%invalid-place who place)
+  (error who
+         "place must be a symbol (variable) or a list (generalized variable). Was ~S"
+         place))
+
+(define-macro (push! place val)
   (cond
    ((symbol? place)
-    ;; simple xxx! on a variable
-    `(set! ,place (,func ,val ,place)))
+    ;; simple push! on a variable
+    `(set! ,place (cons ,val ,place)))
    ((list? place)
-    ;; Generalized xxx!. Do not evaluate arguments two times
+    ;; Generalized push!. Do not evaluate arguments two times
     (let ((vars (map (lambda (x) (list (gensym) x)) place)))
       `(let ,vars
          ((setter ,(caar vars))
           ,@(map car (cdr vars))
-          (,func ,val ,(map car vars))))))
+          (cons ,val ,(map car vars))))))
    (else
-    (error "place ~W must be a symbol (variable) or a list (generalized variable)"
-           place))))
+    (%invalid-place 'push! place))))
 
-(define-macro (push! place val)
-  (%make-inc-dec-push-body place 'cons val))
 
 (define-macro (pop! place)
   (let ((x (gensym 'res-)))
-    (if (symbol? place)
-        ;; simple pop! on a variable
-        `(let ((,x (car ,place)))
-           (set! ,place (cdr ,place))
-           ,x)
-        ;; Generalized pop!. Do not evaluate argument two times
-        (let ((vars (map (lambda (x) (list (gensym) x)) place)))
-          `(let ,vars
-               (let ((,x ,(map car vars)))
-                 ((setter ,(caar vars))
-                  ,@(map car (cdr vars))
-                  (cdr ,x))
-                 (car ,x)))))))
+    (cond
+     ((symbol? place)
+      ;; simple pop! on a variable
+      `(let ((,x (car ,place)))
+         (set! ,place (cdr ,place))
+         ,x))
+     ((list? place)
+      ;; Generalized pop!. Do not evaluate argument two times
+      (let ((vars (map (lambda (x) (list (gensym) x)) place)))
+        `(let ,vars
+           (let ((,x ,(map car vars)))
+             ((setter ,(caar vars))
+              ,@(map car (cdr vars))
+              (cdr ,x))
+             (car ,x)))))
+     (else
+      (%invalid-place 'pop! place)))))
 
 #|
 <doc EXT inc! dec!
  * (inc! place)
  * (inc! place val)
  * (dec! place)
- * (dec place val)
+ * (dec! place val)
  *
  * These forms increment or decrement the value contained in |place| by |val|.
  * If ommitted, |val| defaults to 1. The result of both forms is undefined.
@@ -1304,14 +1309,33 @@ doc>
  * (inc! (car l))
  * (dec! (list-ref l 1) 20)
  * l                        => (2 -18 3)
+ * (define z 2.2-1i)
+ * z                        => 2.2-1i
+ * (inc! z +1/2i)
+ * z                        => 2.2-1/2i
  * @end lisp
 doc>
 |#
+(define (%make-inc-dec-body who place op val)
+  (cond
+   ((symbol? place)
+    ;; simple inc! or dec! on a variable
+    `(set! ,place (,op ,place ,val)))
+   ((list? place)
+    ;; Generalized inc! or dec!. Do not evaluate arguments two times
+    (let ((vars (map (lambda (x) (list (gensym) x)) place)))
+      `(let ,vars
+         ((setter ,(caar vars))
+          ,@(map car (cdr vars))
+          (,op ,(map car vars) ,val)))))
+   (else
+    (%invalid-place who place))))
+
 (define-macro (inc! place :optional (value 1))
-  (%make-inc-dec-push-body place '+ value))
+  (%make-inc-dec-body 'inc! place '+ value))
 
 (define-macro (dec! place :optional (value 1))
-  (%make-inc-dec-push-body place (lambda (a b) (- b a)) value))
+  (%make-inc-dec-body 'dec! place '- value))
 
 
 #|
@@ -1346,15 +1370,14 @@ doc>
                (<= 2 (length binding) 3)
                (symbol? (car binding)))
     (error 'dolist "bad dolist binding" binding))
-  (let ((x (gensym 'x)))
-    (apply (lambda (var lst . result)
-             `(begin
-                ;; iterate on all the list elements
-                (for-each (lambda (,x) (let ((,var ,x)) ,@body))
-                          ,lst)
-                ;; insert in the begin form the result if present or != of var
-                ,@(if (or (null? result) (eq? (car result) var)) '() result)))
-           binding)))
+  (apply (lambda (var lst . result)
+           `(begin
+              ;; iterate on all the list elements
+              (for-each (lambda (,var) ,@body)
+                        ,lst)
+              ;; insert in the begin form the result if present or != of var
+              ,@(if (or (null? result) (eq? (car result) var)) '() result)))
+         binding))
 
 #|
 <doc EXT call/ec
@@ -1547,7 +1570,7 @@ doc>
 (define do-color
   (let ((term (or (getenv "TERM") "")))
     (if (and (not (key-get *%system-state-plist* :interactive #f))
-             (any (lambda(x) (regexp-match x term))
+             (any (lambda (x) (regexp-match x term))
                   '("rxvt" "xterm" "xterm-color" "linux" "cygwin" "cons25")))
         ;; Terminal accepts color
         ansi-color
@@ -1612,13 +1635,13 @@ doc>
  * current error port
 doc>
 |#
-(define (print . l)
-  (for-each display l)
+(define (print . args)
+  (for-each display args)
   (newline))
 
-(define (printerr . l)
+(define (printerr . args)
   (let ((p (current-error-port)))
-    (for-each (lambda (x) (display x p)) l)
+    (for-each (lambda (x) (display x p)) args)
     (newline p)))
 
 
@@ -1645,27 +1668,6 @@ doc>
 
 (define (fprintf port fmt . args)
   (display (apply format fmt args) port))
-
-
-#|
-<doc EXT-SYNTAX declare-new-error
- * (declare-new-error name)
- *
- * TODO
- *
-doc>
-|#
-(define-macro (declare-new-error name)
-  (let ((cond-name (string->symbol (format "&~a" name)))
-        (predicate (string->symbol (format "&~a?" name)))
-        (args      (gensym)))
-    `(begin
-       (define-condition-type ,cond-name &error-message ,predicate)
-       (define (,name . ,args)
-         (if (and (not (null? ,args))
-                  (symbol? (car ,args)))
-             (apply signal-error ,cond-name ,args)
-             (apply signal-error ,cond-name ',name ,args))))))
 
 #|
 <doc EXT  exec exec-list
@@ -2042,13 +2044,13 @@ doc>
 #|
 
 <doc EXT exact-integer-log
- * (exact-integer-log n b)
+ * (exact-integer-log n base)
  *
  * |Exact-integer-log| is to |log| what |exact-integer-sqrt| is to |sqrt|.
  *
  * Returns two values: the first value is the largest integer number less
- * than or equal to the logarithm of |n| in base |b|. The second value is
- * the difference between |n| and |(expt b k)|, where |k| is the first value.
+ * than or equal to the logarithm of |n| in base |base|. The second value is
+ * the difference between |n| and |(expt base k)|, where |k| is the first value.
  *
  * Both arguments must be exact, and the resulting values are exact integers.
  * Also, both arguments are mandatory, since it is no meaningful in this context
@@ -2061,7 +2063,8 @@ doc>
  *          (expt 3 5)
  *          (expt 3 4))     => 1, 162
  * (exact-integer-log 16 2) => 4, 0
- * (exact-integer-log 19 1) => 4, 3
+ * (exact-integer-log 19 2) => 4, 3
+ * (exact-integer-log 19 3) => 2, 10
  * (exact-integer-log
  *          (expt 6 10000)
  *          (expt 6 1000)) => 10, 0
@@ -2071,43 +2074,42 @@ doc>
  * @end lisp
 doc>
 |#
-(define (exact-integer-log n b)
+(define (exact-integer-log n base)
   (unless (and (exact-integer? n) (positive? n))
     (error "log exponent ~S is not a positive exact integer" n))
-  (unless (and (exact-integer? b) (> b 1))
-    (error "log base ~S is not exact integer greater than one" b))
+  (unless (and (exact-integer? base) (> base 1))
+    (error "log base ~S is not exact integer greater than one" base))
   ;; This is easier and faster than R7RS exact-integer-sqrt, since:
-  ;; * log(n b) = log_2(n) / log_2(b).
+  ;; * log(n base) = log_2(n) / log_2(base).
   ;; * integer-length(n) = floor(log_2(n)) + 1
   ;; We just put it all together.
   (let ((log2-n (- (integer-length n) 1))
-        (log2-b (- (integer-length b) 1)))
-    (let ((L (quotient log2-n log2-b))
+        (log2-base (- (integer-length base) 1)))
+    (let ((L (quotient log2-n log2-base))
           (step 1))
       ;; Ok, so FLOOR(a/b) can be smaller than FLOOR(a)/FLOOR(b).
-      ;; That means we may have overestimated L -- but we should be
-      ;; close. If we overestimated, then (expt b L) will be larger
+      ;; That means we may have overshot L -- but we should be
+      ;; close. If we undershot, then (expt base L) will be larger
       ;; than n, and we can subtract from it until we find the correct
       ;; number.
       ;; We do increase the step at each iteration in order to speed
-      ;; up the process. If we go too far, we correct it later. This is
-      ;; fast.
-      (while (> (expt b L) n)
+      ;; up the process. If we go too far, we correct it later. This
+      ;; is fast.
+      (while (> (expt base L) n)
         (set! L (- L step))
         (set! step (+ step 2)))
 
       ;; If we overestimated, then we had to walk down from L.
-      ;; In this case, since we added 2 to the step at each
-      ;; iteration, we may now have UNDERestimated. But then,
-      ;; we undo the last iteration (the "go back" line below),
-      ;; and start walking again, this time with a fixed step
-      ;; equal to 1.
+      ;; In this case, since we added 2 to the step at each iteration,
+      ;; we may now have UNDERshot. But then, we undo the last
+      ;; iteration (the "go back" line below), and start walking
+      ;; again, this time with a fixed step equal to 1.
       (when (> step 1)            ; did we need to walk?
         (set! L (+ L step -2))    ; go back...
-        (while (> (expt b L) n)
+        (while (> (expt base L) n)
           (set! L (- L 1))))      ; don't grow the step this time!
 
-      (values L (- n (expt b L))))))
+      (values L (- n (expt base L))))))
 
 #|
 <doc EXT radians->degrees degrees->radians
@@ -2120,13 +2122,11 @@ doc>
 |#
 (define (radians->degrees r)
   (unless (real? r) (error "bad real number ~S" r))
-  (/ (* r 180)
-     3.141592653589793115997963468544185161590576171875)) ; pi
+  (* r (/ 180 3.141592653589793115997963468544185161590576171875)))
 
 (define (degrees->radians d)
   (unless (real? d) (error "bad real number ~S" d))
-  (* (/ d 180)
-     3.141592653589793115997963468544185161590576171875)) ; pi
+  (* d (/ 3.141592653589793115997963468544185161590576171875 180)))
 
 
 ;;;;
@@ -2213,6 +2213,27 @@ doc>
             (format "unstable -- ~a" commit)
             "unstable"))))
 
+(when-load-and-compile
+ (when (key-get (%vm-config) #:stat-vm)
+   ;; We compile this file whereas STAT_VM is defined =>
+   ;; 1. define the macro %with-profile-data
+   ;; 2. export it
+   (define-macro (%with-profile-data filename format . body)
+     (let ((expand (lambda (filename format body)
+                     (let ((result (gensym 'result-)))
+                       `(receive ,result
+                            (begin
+                              (%vm-reset-stats)
+                              (%vm-collect-stats #t)
+                              ,@body)
+                          (%vm-dump-stats ,filename ,format)
+                          (%vm-collect-stats #f)
+                          (apply values ,result))))))
+       (if (memq format '(#:csv #:scm))
+           (expand filename format body)
+           (expand filename #:scm (cons format body)))))
+
+   (export %with-profile-data)))
 
 
 ;;;; ======================================================================
@@ -2220,6 +2241,22 @@ doc>
 ;;;; SRFIs support
 ;;;;
 ;;;; ======================================================================
+
+;;;;
+;;;; SRFI 4: Uniform vectors
+;;;; ----------------------------------------------------------------------
+;; The following code is more or less
+;;     (define-read-directive !uvector-syntax    (accept-uvector-syntax #t))
+;;     (define-read-directive !no-uvector-syntax (accept-uvector-syntax #f))
+;; but for some reason the full expansion of define-read-directive
+;; doesn't work at boot time.
+(%add-read-directive '!uvector-syntax
+                     (lambda (port directive) (accept-uvector-syntax #t)))
+(%add-read-directive '!no-uvector-syntax
+                     (lambda (port directive) (accept-uvector-syntax #f)))
+
+
+
 
 ;;;
 ;;; SRFI-8
@@ -2277,7 +2314,7 @@ doc>
 ;; SRFI-16: "Syntax for procedures of variable arity"
 ;;
 #|
-<doc EXT-SYNTAX case-lambda
+<doc R7RS-SYNTAX case-lambda
  * (case-lambda <clause> ...)
  *
  * Each |<clause>| should have the form |(<formals> <body>)|, where
@@ -2322,31 +2359,52 @@ doc>
 doc>
 |#
 (define-macro (case-lambda . clauses)
-  (let ((len  (gensym))
-        (args (gensym))
-        (compute-arity (in-module STKLOS-COMPILER compute-arity)))
-    `(lambda ,args
-       (let ((,len (length ,args)))
-         (cond
-           ,@(map (lambda (x)
-                    (unless (>= (length x) 2)
-                      (error 'case-lambda "bad clause ~S" x))
-                    (let* ((formals (car x))
-                           (body    (cdr x))
-                           (arity   (compute-arity formals)))
-                      (cond
+  (let* ((len           (gensym 'len))
+         (args          (gensym 'args))
+         (clause-args   (map car clauses))
+         (longest-common-args
+                        (if (every list? clause-args)
+                            (let lp ((args clause-args))
+                              (if (memq '() args)
+                                  '()
+                                  (cons (caar args)
+                                        (lp (map cdr args)))))
+                            '()))
+         (arglist       (append longest-common-args args))
+         (len-prim      (gensym 'length))
+         (apply-prim    (gensym 'apply))
+         (err-prim      (gensym 'error))
+         (list*-prim    (gensym 'list*))
+         (compute-arity (in-module STKLOS-COMPILER compute-arity)))
+    `(#%let ((,len-prim   (in-module SCHEME length))
+             (,apply-prim (in-module SCHEME apply))
+             (,err-prim   (in-module SCHEME error))
+             (,list*-prim (in-module SCHEME list*)))
+       (lambda ,arglist
+         (let* ((,args   (,list*-prim ,@longest-common-args ,args))
+                (,len (,len-prim ,args)))
+           (#%cond
+            ,@(map (lambda (x)
+                     (unless (>= (length x) 2)
+                       (error 'case-lambda "bad clause ~S" x))
+                     (let* ((formals (car x))
+                            (body    (cdr x))
+                            (arity   (compute-arity formals)))
+                       (cond
                         ((positive? arity)
-                            `((= ,len ,arity)
-                              (apply (lambda ,formals ,@body) ,args)))
+                         `((= ,len ,arity)
+                           (,apply-prim (#%lambda ,formals ,@body) ,args)))
                         ((zero? arity)
-                            `((= ,len ,arity)
-                              ,@body))
+                         `((= ,len ,arity)
+                           ,@body))
                         (else
-                            `((>= ,len ,(- (- arity) 1))
-                                (apply (lambda ,formals ,@body) ,args))))))
-                  clauses)
-           (else (error 'case-lambda "no matching clause in list ~S for ~S"
-                        ',(map car clauses) ,args)))))))
+                         `((>= ,len ,(- (- arity) 1))
+                           (,apply-prim (#%lambda ,formals ,@body) ,args))))))
+                   clauses)
+            (else (,err-prim 'case-lambda
+                             "no matching clause for ~S with arguments ~S"
+                             ',(map car clauses) ,args))))))))
+
 
 ;;;
 ;;; SRFI-35: "Conditions"
@@ -2500,7 +2558,7 @@ doc>
  * @end lisp
  * is equivalent to the requiring |srfi-1| and |srfi-2|.
 
- * A list of available symbolic names for features is given in <<_srfis>>.
+ * A list of available symbolic names for features is given in <<doc_srfis>>.
 doc>
 |#
 
@@ -2648,15 +2706,17 @@ doc>
  * (assume obj ...)
  *
  * The special form |assume| is defined in {{link-srfi 145}}.
- * When {{stklos}} is in debug mode, this special form is an expression
- * that evaluates to the value of |obj| if |obj| evaluates to a true
- * value and it is an error if |obj| evaluates to a false value.
+ * When parameter object |compiler:verify-assume| is true, this special
+ * form is an expression  that evaluates to the value of |obj| if |obj|
+ * evaluates to a true value and it is an error if |obj| evaluates to a
+ * false value. When the parameter object |compiler:verify-assume| is
+ * false the call  to |assume| is elided (see <<compflags>>).
  *
- * When {{stklos}} is not in debug mode, the call to |assume| is elided.
+ * NOTE: When {{stklos}} is run in debug mode, assumptions are evaluated.
 doc>
 |#
 (define-macro (assume expr . args)
-  (if (positive? (stklos-debug-level))
+  (if (compiler:verify-assume)
       ;; Assumptions are evaluated in debug mode ...
       (let* ((efile (and (%epair? expr) (%epair-file expr)))
              (eline (and (%epair? expr) (%epair-line expr)))
@@ -2665,10 +2725,19 @@ doc>
                                        "")
                                    "invalid assumption:")))
         `(or ,expr
-             (error ,fmt ',expr ,@args)))
+             (error 'assume ,fmt ',expr ,@args)))
       ;; ... and ignored otherwise
       #void))
 
+
+;; ----------------------------------------------------------------------
+;; SRFI 169: Underscores in numbers
+;; ----------------------------------------------------------------------
+;; See comment for SRFI-4
+(%add-read-directive '!underscore-numbers
+                     (lambda (port directive) (accept-srfi-169-numbers #t)))
+(%add-read-directive '!no-underscore-numbers
+                     (lambda (port directive) (accept-srfi-169-numbers #f)))
 
 ;; ----------------------------------------------------------------------
 ;;  SRFI-176: "Version flag"
@@ -2712,6 +2781,8 @@ doc>
       (install-dir ,(%library-prefix))
       (website "https://stklos.net")
       (scheme.features ,@(features))
+      (stklos.binary-load-path ,(%library-prefix 'lib))
+      (stklos.scheme-load-path ,(%library-prefix 'data))
       (scheme.path ,@(load-path))
       (scheme.srfi ,@srfis)
       (scheme.srfi.count ,(length srfis))
@@ -2956,5 +3027,16 @@ doc>
  * @end lisp
 doc>
 |#
+
+;; ----------------------------------------------------------------------
+;;  SRFI-267: "Raw String Syntax"
+;; ----------------------------------------------------------------------
+
+;; Add a new syntax reader for raw strings
+(%add-sharp-reader #\"
+                   (lambda (port)
+                     ;; We are sure that current character is the opening #\"
+                     (read-char port)  ;; skip it
+                     (read-raw-string-after-prefix port)))
 
 ;; LocalWords:  doc dotimes R5RS str SRFI optarg

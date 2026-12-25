@@ -2,7 +2,7 @@
 ;;;;
 ;;;; srfi-175.stk         -- Wrapper for the implementation of SRFI-175
 ;;;;
-;;;; Copyright © 2020-2021 Erick Gallesio - I3S-CNRS/Polytech Nice-Sophia <eg@unice.fr>
+;;;; Copyright © 2020-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -25,6 +25,7 @@
 ;;;;
 
 
-
-;; NOTE: This file is empty. However, don't delete it. It will be used when
-;;       the shared object will be built.
+;; This SRFI is implemented completely in C.
+;; All the primitives defined in C, are exported in the C file.
+(define-library srfi/175)
+(provide "srfi/175")

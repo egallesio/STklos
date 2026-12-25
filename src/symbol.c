@@ -2,7 +2,7 @@
  *
  * s y m b o l . c                      -- Symbols management
  *
- * Copyright © 1993-2023 Erick Gallesio <eg@stklos.net>
+ * Copyright © 1993-2026 Erick Gallesio <eg@stklos.net>
  *
  *
  * This program is free software; you can redistribute it and/or modify
@@ -24,9 +24,10 @@
  *    Creation date: 20-Nov-1993 12:12
  */
 
-#include <ctype.h>
 #include "stklos.h"
 #include "hash.h"
+
+#include <ctype.h>
 
 /**** Static globals ****/
 static struct hash_table_obj obarray;
@@ -41,33 +42,50 @@ static void error_bad_string(SCM str)
   STk_error("bad string ~S", str);
 }
 
+
 int STk_symbol_flags(register const char *s)
 {
-  if (!*s || (*s == '.' && !s[1])) {
-    /* Special symbols || and |.| which always need bars */
+  if (!*s                                            || // empty symbol ||
+      (*s == '.' && !s[1])                           || // dot symbol   |.|
+      (STk_Cstr2number((char*) s, 10L)!=STk_false)   || // valid number
+      (*s == '#'))                                      // starts with a sharp
     return SYMBOL_NEEDS_BARS;
-  } else {
+  else {
     int res = 0;
+    int digit, underscore, nondigit;
 
-    if (s[0] == ':') res |= SYMBOL_NEEDS_BARS;   // seems to be a keyword
+    digit =  underscore = nondigit = 0;
 
-    for ( ;*s; s++) {
+    if (s[0] == ':') res |= SYMBOL_NEEDS_BARS;       // seems to be a keyword
+
+    for (; *s; s++) {
+      if (isdigit(*s))    digit = 1;
+      else if (*s == '_') underscore = 1;
+      else                nondigit = 1;
+ 
       if (isupper(*s)) {
         res |= SYMBOL_HAS_UPPER;
         continue;
       }
       if (!strchr(valid_symbol_chars, *s)) {
         res |= SYMBOL_NEEDS_BARS;
-        break;
+        continue;
       }
     }
 
-    if (s[-1] == ':') res |= SYMBOL_NEEDS_BARS; // seems to be a keyword
+    // If the symbol is formed only of digits or '_' (but at least one digit), it
+    // seems to be a number ('1_ of '1_23_). Reader recognizes them, but since it is
+    // ambiguous, we use bars around te symbol
+    // If the symbol ends with a ':', it could be read (eventually) later as a
+    // keyword, depending of keyword-colon-position => use bars.
+    if ((underscore && digit && !nondigit) ||  // seems to be a number with '_'
+        (s[-1] == ':'))                        // seems to be a keyword key:
+        res |= SYMBOL_NEEDS_BARS;
     return res;
   }
 }
 
-SCM STk_make_uninterned_symbol(const char *name)
+static inline SCM make_uninterned_symbol(const char *name)
 {
   SCM z;
 
@@ -77,15 +95,44 @@ SCM STk_make_uninterned_symbol(const char *name)
   return z;
 }
 
+
+SCM STk_make_uninterned_symbol(const char *name)
+{
+  SCM z = make_uninterned_symbol(name);
+  BOXED_INFO(z) |= SYMBOL_UNINTERNED;
+  return z;
+}
+
+
 SCM STk_intern(char *name)
 {
   SCM res;
   MUT_DECL(obarray_mutex);
 
   MUT_LOCK(obarray_mutex);
-  res =  STk_hash_intern_symbol(&obarray, name, STk_make_uninterned_symbol);
+  res =  STk_hash_intern_symbol(&obarray, name, make_uninterned_symbol);
   MUT_UNLOCK(obarray_mutex);
   return res;
+}
+
+/*
+<doc EXT symbol-interned?
+ * (symbol-interned? sym)
+ *
+ * Returns |#t| if |sym| is an interned symbol, and |#f| if |sym| is an
+ * uninterned symbol. When |sym| is not a symbol, an error is signaled.
+ * @lisp
+ * (symbol-interned? (gensym))      => #f
+ * (symbol-interned? (gensym "x-")) => #f
+ * (symbol-interned? 'a)            => #t
+ * (symbol-interned? "x")           => error
+ * @end lisp
+doc>
+*/
+DEFINE_PRIMITIVE("symbol-interned?", symbol_interned_p, subr1, (SCM x))
+{
+  if (!SYMBOLP(x)) STk_error("bad symbol ~s", x);
+  return MAKE_BOOLEAN(!(BOXED_INFO(x) & SYMBOL_UNINTERNED));
 }
 
 DEFINE_PRIMITIVE("symbol?", symbolp, subr1, (SCM x))
@@ -206,5 +253,6 @@ int STk_init_symbol(void)
   ADD_PRIMITIVE(symbol2string);
   ADD_PRIMITIVE(string2symbol);
   ADD_PRIMITIVE(string2usymbol);                /* + */
+  ADD_PRIMITIVE(symbol_interned_p);
   return TRUE;
 }

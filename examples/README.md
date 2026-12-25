@@ -22,11 +22,31 @@ The files in this directory show some examples in STklos:
 - `secho.stk` is a simple echo program written is STklos. Use the
   `--help` option to see the available options.
 
+- `dice.stk` is a very simple example of scheme program that asks for
+   a number `N`, then runs two dice `N` times, and finally prints a
+   histogram of the distribution of outcomes.
+
 - `fork-test.stk` is a simple program using the Unix `fork(2)`
   primitive.
 
 - `threads.stk` is a program with 3 threads. It shows how to use
   threads and mutexes.
+
+- `draw-tree.stk` comes from Nils Holm implementation of the S9 Scheme
+  implementation. It permits to draw the structure of a list as an ASCII
+  chart.
+
+- `mop-unique-generic.stk` defines a new class `<unique-generic>` which
+  defines a generic function which can have only one method associated. This
+  permits to define type checked procedures. The `<unique-generic>`s are not
+  to efficient and the `<unique-method>s` defined in the file
+  `mop-unique-method.stk` are bit faster. 
+
+- `mop-unique-method.stk` defines a new class `<unique-method>` which, when
+  added to a generic function, deletes the previous registered methods. This
+  permits to define type checked procedures.  The `<unique-method>`s are 
+  more efficient than the `<unique-generic>`s defined in the file
+  `mop-unique-generic.stk` are bit faster.
 
 - `socket-server.stk` is a simple TCP server. Running it displays the
   port to use for communicating with it. This server accepts only one
@@ -41,3 +61,6 @@ The files in this directory show some examples in STklos:
   thread this time).
 
 - `socket-client.stk` is a simple TCP client.
+
+- The directory `C-module` contains a complete example of a simple module
+  written in Scheme and in C.

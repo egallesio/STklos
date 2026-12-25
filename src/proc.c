@@ -2,7 +2,7 @@
  *
  * p r o c . c                          -- Things about procedures
  *
- * Copyright © 1993-2023 Erick Gallesio <eg@stklos.net>
+ * Copyright © 1993-2026 Erick Gallesio <eg@stklos.net>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -47,6 +47,50 @@ static void error_bad_procedure(SCM obj)
   STk_error("bad procedure ~S", obj);
 }
 
+//
+// Print primitive
+//
+
+SCM STk_proc_formals(SCM proc); //forward declatation of procedures-formals primitive
+
+static SCM grab_parameters(char *str, int optional)
+{
+  char *s, *delimiters = "(), \t\n";
+  int len_delim = strlen(delimiters);
+  SCM result= STk_nil;
+
+  // str is the C type declaration of DEFINE_PRIMITIVE. For instance, for
+  // cons, it is "(SCM x, SCM y)"
+  //
+  // We want to string-split this string (ithout registering the "SCM".
+  // So, we must return (x y) in this case, as a Schele list.
+  for (s = str ; *s; s++) {
+    if (memchr(delimiters, *s, len_delim)) {
+      if (s > str && strncmp(str, "SCM", 3) != 0)
+        result = STk_cons(STk_string2symbol(STk_makestring(s-str, str)),
+                          result);
+      str = s + 1;
+    }
+  }
+
+  if (optional) {
+    // subr admit an optional parameter. Insert #:optional in the result
+    result = STk_cons(CAR(result),
+                      STk_cons(STk_makekey("optional"),
+                               CDR(result)));
+  }
+  return STk_dreverse(result);
+}
+
+void STk_print_primitive(SCM proc, SCM port)
+{
+  STk_puts("#[primitive ", port);
+  STk_print(STk_cons(STk_intern(PRIMITIVE_NAME(proc)), STk_proc_formals(proc)),
+            port, WRT_MODE);
+  STk_putc(']', port);
+}
+
+// ----------------------------------------------------------------------
 
 SCM STk_make_closure(STk_instr *code, int size, int arity, SCM *cst, SCM env)
 {
@@ -63,20 +107,47 @@ SCM STk_make_closure(STk_instr *code, int size, int arity, SCM *cst, SCM env)
   return z;
 }
 
-
-static void print_lambda(SCM closure, SCM port, int mode)
+static void print_lambda(SCM closure, SCM port, int _UNUSED(mode))
 {
-  if (CLOSURE_NAME(closure) != STk_false)
-    STk_fprintf(port, "#[closure %s", SYMBOL_PNAME(CLOSURE_NAME(closure)));
-  else
-    STk_fprintf(port, "#[closure %lx", (unsigned long) closure);
-
+  SCM name = CLOSURE_NAME(closure);
   SCM formals = STk_key_get(CLOSURE_PLIST(closure), STk_key_formals, STk_false);
-  if (formals != STk_false) {
-    STk_nputs(port, " ", 1);
-    STk_print(formals, port, mode);
+
+  STk_puts("#[closure ", port);
+
+  if (formals == STk_false) {
+    // We do not have formals; just print the address of the function or its name
+    if (name == STk_false)
+      STk_fprintf(port, "#p%lx", (unsigned long) closure);
+    else
+      STk_puts(CLOSURE_NAME(closure), port);
+  } else {
+    // Print the formal parameters. Since the name can be absent and we have
+    // to display an address, STk_print cannot be easily used here. Do it by
+    // hand.
+    STk_putc('(', port);
+    // Print the name (or the address) of the function
+    if (name == STk_false)
+      STk_fprintf(port, "#p%lx", (unsigned long) closure);
+    else
+      STk_print(CLOSURE_NAME(closure), port, DSP_MODE);
+
+    // print the closure arguments
+    {
+      SCM p;
+      for (p = formals; CONSP(p); p = CDR(p)) {
+        STk_putc(' ', port);
+        // If CAR(p) is a list, it is something like (option 42 option?)
+        // Don't show the full details
+        STk_print(CONSP(CAR(p))? CAR(CAR(p)): CAR(p), port, WRT_MODE);
+      }
+      if (!NULLP(p)) { // we have a dotted list
+        STk_puts(" . ", port);
+        STk_print(p, port, WRT_MODE);
+      }
+      STk_putc(')', port);
+    }
   }
-  STk_nputs(port,"]", 1);
+  STk_putc(']', port);
 }
 
 
@@ -180,8 +251,25 @@ DEFINE_PRIMITIVE("%set-procedure-name!", set_procedure_name, subr2, (SCM obj, SC
 <doc EXT closure?
  * (closure? obj)
  *
- * Returns {{true}} if |obj| is a procedure created with the |lambda| syntax and
- * {{false}} otherwise.
+ * Returns |#t| if |obj| is a procedure created with the |lambda|
+ * syntax and |#f| otherwise.
+ *
+ * Note that primitive procedures (those which are written in C) are
+ * *not* closures:
+ *
+ * @lisp
+ * (define (cube x) (* x x x))
+ * (closure? cube)               => #t
+ *
+ * (define square-root sqrt)
+ * (eq? square-root sqrt)        => #t
+ * (closure? square-root)        => #f
+ *
+ * (closure? 10)                 => #f
+ * (closure? display)            => #f
+ * (closure? (lambda (x) (- x))) => #t
+ * (closure? any)                => #t
+ * @end lisp
 doc>
  */
 DEFINE_PRIMITIVE("closure?", closurep, subr1, (SCM obj))
@@ -298,12 +386,42 @@ DEFINE_PRIMITIVE("%procedure-environment", proc_env, subr1, (SCM proc))
  * the compiler flag <<"compiler:keep-formals">> is set at its creation.
  * If |proc| formal parameters are not available, |procedure-formals|
  * returns |#f|.
+ *
+ * @lisp
+ * (compiler:keep-formals #t)
+ *
+ * (define (f x y) (+ (* 3 x) y))
+ * (procedure-formals f)           => (x y)
+ * @end lisp
 doc>
  */
 DEFINE_PRIMITIVE("procedure-formals", proc_formals, subr1, (SCM proc))
 {
-  if (!CLOSUREP(proc)) error_bad_procedure(proc);
-  return STk_key_get(CLOSURE_PLIST(proc), STk_key_formals, STk_false);
+  switch (STYPE(proc)) {
+    case tc_subr0: return STk_nil;
+    case tc_subr1:
+    case tc_subr2:
+    case tc_subr3:
+    case tc_subr4:
+    case tc_subr5:       return grab_parameters(PRIMITIVE_CPARAM(proc), 0);
+    case tc_subr01:
+    case tc_subr12:
+    case tc_subr23:
+    case tc_subr34:      return grab_parameters(PRIMITIVE_CPARAM(proc), 1);
+    case tc_vsubr:       if (*PRIMITIVE_CPARAM(proc) != '(')
+                           return grab_parameters(PRIMITIVE_CPARAM(proc), 0);
+                         /* Fallthrough */
+    case tc_apply:
+    case tc_next_method:
+    case tc_continuation: return STk_intern("arg");
+    case tc_parameter:    return LIST2(STk_makekey("optional"), STk_intern("value"));
+    case tc_closure:      return STk_key_get(CLOSURE_PLIST(proc),
+                                             STk_key_formals,
+                                             STk_false);
+    //case tc_instance: break;
+    default: error_bad_procedure(proc);
+  }
+  return STk_void; // For the compiler
 }
 
 /*
@@ -314,6 +432,13 @@ DEFINE_PRIMITIVE("procedure-formals", proc_formals, subr1, (SCM proc))
  * Note that procedure source is kept in memory only if the compiler flag
  * <<"compiler:keep-source">> is set at its creation. If |proc| source is
  * not available, |procedure-source| returns |#f|.
+ *
+ * @lisp
+ * (compiler:keep-source #t)
+ *
+ * (define (f x y) (+ (* 3 x) y))
+ * (procedure-source f)           => (lambda (x y) (+ (* 3 x) y))
+ * @end lisp
 doc>
  */
 DEFINE_PRIMITIVE("procedure-source", proc_source, subr1, (SCM proc))
@@ -331,15 +456,21 @@ DEFINE_PRIMITIVE("procedure-source", proc_source, subr1, (SCM proc))
   return STk_false;
 }
 
-/*===========================================================================*\
+/*===========================================================================* \
  *
  *                      M A P   &   F O R - E A C H
  *
 \*===========================================================================*/
+
+/* map does both 'map' and 'for-each':
+   - when in_map is non-zero, the result of each operation will be stored
+     in a result list
+   - when it is zero, no result is stored, and AN EMPTY LIST is returned
+     (not void -- the primitive "for-each" will do that). */
 static SCM map(int argc, SCM *argv, int in_map)
 {
-  SCM fct, res, v, tmp, *args;
-  int i, j;
+  SCM fct, res, ptr, v, tmp, *args;
+  int i, j, len, tmplen;
 
   if (argc <= 1) STk_error("expected at least 2 arguments (given %d)", argc);
 
@@ -347,33 +478,78 @@ static SCM map(int argc, SCM *argv, int in_map)
   argc -= 1;
   res   = STk_nil;
 
+  if (STk_procedurep(fct) == STk_false) error_bad_procedure(fct);
+
   if (argc == 1) {
     /* frequent case (map (lambda (x) ...) list). Do it specially */
-    for (v = *argv; !NULLP(v); v = CDR(v)) {
+
+    v = *argv;
+
+    if (in_map) {
+        /* Calculate the length so we can use STk_C_make_list(): */
+        len = STk_int_length(v);
+        if (len < 0) STk_error("bad list ~W", v);
+        /* Allocate the result list: */
+        res = STk_C_make_list(len, STk_false);
+    }
+
+    /* Just fill in the list and return it: */
+    for (ptr = res; !NULLP(v); v = CDR(v)) {
       if (!CONSP(v)) error_malformed_list(v);
       tmp = STk_C_apply(fct, 1, CAR(v));
-      if (in_map)
-        res = STk_cons(tmp, res);
+      if (in_map) {
+        CAR(ptr) = tmp;
+        ptr = CDR(ptr);
+      }
     }
-    return STk_dreverse(res);
+    return res;
+
   } else {
+
     /* General case */
     v    = STk_makevect(argc, (SCM) NULL);
     args = VECTOR_DATA(v);
 
+      if (in_map) {
+        /* Find out the length of the smaller list and allocate
+           the reulting list of that size. */
+        len = INT_MAX;
+        for (i=0, j=0; i < argc; i++, j--) {
+          tmplen = STk_int_length(argv[j]);
+          /* If tmplen is negative, we ignore it. This is because we
+             should accept circular lists, so long as there is a
+             non-circular list also in the arguments See SRFI 1 test:
+             (map + '(3 1 4 1) (circular-list 1 0)) expects (4 1 5 1) */
+          if (tmplen >= 0 && tmplen < len) len = tmplen;
+        }
+        if (len == INT_MAX) STk_error("at least one proper list required");
+
+        res = STk_C_make_list(len, STk_false);
+        ptr = res;
+    }
+
     for ( ; ; ) {
-      /* Build the parameter list */
-      for (i=0, j=0; i < argc; i++,j--) {
+      /* Build the parameter list.
+         'argc' was decreased by one, so it is now *exactlty* the
+         number of lists on which MAP will operate. Which is also
+         the argument count of the function to be applied. */
+      for (i=0, j=0; i < argc; i++, j--) {
         if (NULLP(argv[j]))
-          return STk_dreverse(res); /* // FIXME: verifier longueurs */
+          return res;
         if (!CONSP(argv[j])) error_malformed_list(argv[j]);
-        args[i] = CAR(argv[j]);
-        argv[j] = CDR(argv[j]);
+
+        args[i] = CAR(argv[j]); /* set i-th argument to fct */
+        argv[j] = CDR(argv[j]); /* get the next argument from MAP */
       }
 
       tmp = STk_C_apply(fct, -argc, args);
-      if (in_map)
-        res = STk_cons(tmp, res);
+
+      /* If we're storing the resulting list, set the CAR at this
+         position, and update the pointer. */
+      if (in_map) {
+        CAR(ptr) = tmp;
+        ptr = CDR(ptr);
+      }
     }
   }
   return STk_void;      /* never reached */
@@ -436,6 +612,121 @@ DEFINE_PRIMITIVE("for-each", for_each, vsubr, (int argc, SCM* argv))
   return STk_void;
 }
 
+/*
+<doc EXT fold
+ * (fold kons knil list1 list2 ...)
+ *
+ * The procedure |kons| will first be applied to |(arg1 arg2 ... argn
+ * X)|, where |argj| is the CAR of the j-th list and |X| is |knil|.
+ * Then, this will be repeated, but each |argj| is updated to the next
+ * element in the j-th list, and |X| is updated to the result of the
+ * previous pass.
+ *
+ * @lisp
+ * (fold - 100 '())            => 100
+ * (fold - 100 '(1 2 3))       => -98
+ * (fold - 100 '(1 4) '(5 10)) => 98
+ * @end lisp
+ *
+ * In the first example, there is only an empty list, so |kons| is not
+ * even called, and |knil| is returned.
+ *
+ * In the second case, the operations performed were
+ * @lisp
+ * (- 1 100)  => -99       ; X is -99
+ * (- 2 -99)  => 101       ; X is 101
+ * (- 3 101)  => -98       ; final result
+ * @end lisp
+ *
+ * In the the third example,
+ * @lisp
+ * (- 1 5 100)   => -104   ; X is -104
+ * (- 4 10 -104) =>  98    ; final result
+ * @end lisp
+doc>
+*/
+static SCM fold(SCM kons, SCM knil, int n, SCM* lists)
+{
+  if (n == 1) { /* Fast path for common case */
+    SCM tmp = knil;
+    for (SCM v = *lists; !NULLP(v); v = CDR(v)) {
+      if (!CONSP(v)) error_malformed_list(v);
+      tmp = STk_C_apply(kons, 2, CAR(v), tmp);
+    }
+    return tmp;
+  } else {
+    SCM v     = STk_makevect(n + 1, (SCM) NULL);
+    SCM *args = VECTOR_DATA(v);
+    SCM tmp = knil;
+
+    for ( ; ; ) {
+      /* Build the parameter list */
+      for (int i=0, j=0; i < n; i++,j--) {
+        if (NULLP(lists[j]))
+          return tmp;
+        if (!CONSP(lists[j])) error_malformed_list(lists[j]);
+
+        args[i]  = CAR(lists[j]);
+        lists[j] = CDR(lists[j]);
+      }
+      args[n] = tmp;
+
+      tmp = STk_C_apply(kons, -(n+1), args);
+    }
+  }
+}
+
+
+DEFINE_PRIMITIVE("fold", fold, vsubr, (int argc, SCM* argv))
+{
+  if (argc < 3) STk_error("expected at least 3 arguments (given %d)", argc);
+
+  SCM kons = *argv--;
+  SCM knil = *argv--;
+  SCM *lists = argv;
+  SCM *ptr = lists;
+
+  argc -= 2;
+  if (STk_procedurep(kons) == STk_false) error_bad_procedure(kons);
+
+  for (int i = 0; i < argc; i++)
+    if (!NULLP(*ptr) && !CONSP(*ptr)) STk_error("bad list ~s", *ptr);
+
+  return fold(kons, knil, argc, lists);
+}
+
+
+/*
+<doc EXT reduce
+ * (reduce f init lst)
+ *
+ * If |lst| is null, the returned value is |init|. Otherwise,
+ * it is equivalent to |(fold f (car lst) (cdr lst))|.
+ * That is, |reduce| will operate on each par of consecutive
+ * elements of lst beginning at the leftmost position, accumulating
+ * the result value.
+ *
+ * @lisp
+ * (reduce - 'a '())        => 'a
+ * (reduce - 'a '(10 40 90) => 60
+ * @end lisp
+ *
+ * In the second example, the computations are:
+ * @lisp
+ * (- 40 10)   => 30 ; will be used as second argument
+ * (- 90 30)   => 60 ; final value
+ * @end lisp
+doc>
+*/
+DEFINE_PRIMITIVE("reduce", reduce, subr3, (SCM f, SCM id, SCM list))
+{
+  if (STk_procedurep(f) == STk_false) error_bad_procedure(f);
+  if (NULLP(list)) return id;
+  if (!CONSP(list)) STk_error("bad list ~s", list);
+
+  return fold(f,CAR(list), 1, &(CDR(list)));
+}
+
 
 int STk_init_proc(void)
 {
@@ -458,7 +749,10 @@ int STk_init_proc(void)
   ADD_PRIMITIVE(proc_formals);
   ADD_PRIMITIVE(proc_env);
 
-  ADD_PRIMITIVE(map);
+  ADD_PRIMITIVE_ARGS(map, "proc list ...");
   ADD_PRIMITIVE(for_each);
-  return TRUE;
+
+  ADD_PRIMITIVE(fold);
+  ADD_PRIMITIVE(reduce);
+return TRUE;
 }

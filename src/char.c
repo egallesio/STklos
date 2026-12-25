@@ -2,7 +2,7 @@
  *
  * c h a r . c                          -- Characters management
  *
- * Copyright © 1993-2023 Erick Gallesio <eg@stklos.net>
+ * Copyright © 1993-2026 Erick Gallesio <eg@stklos.net>
  *
  *
  * This program is free software; you can redistribute it and/or modify
@@ -25,8 +25,10 @@
  *    Creation date: ??????
  */
 
-#include <ctype.h>
 #include "stklos.h"
+#include <ctype.h>
+#include <strings.h>
+
 
 struct charelem {
   char *name;
@@ -94,15 +96,115 @@ struct utf8_conversion_char {
   utf8_char val;
 };
 
+
+struct utf8_special_casing {
+  utf8_char key;
+  utf8_char lower;
+  utf8_char title[3]; // title and upper can use from 1 to 3 characters. The
+  utf8_char upper[3]; // array is padded with a 0 char
+};
+
+
+typedef enum {
+  /* See https://www.unicode.org/L2/L1999/UnicodeData.html for a description of
+   *  character categories
+   */
+  /* Normative Categories*/
+  _Lu_, /* Letter, Uppercase */
+  _Ll_, /* Letter, Lowercase */
+  _Lt_, /* Letter, Titlecase */
+  _Mn_, /* Mark, Non-Spacing */
+  _Mc_, /* Mark, Spacing Combining */
+  _Me_, /* Mark, Enclosing */
+  _Nd_, /* Number, Decimal Digit */
+  _Nl_, /* Number, Letter */
+  _No_, /* Number, Other */
+  _Zs_, /* Separator, Space */
+  _Zl_, /* Separator, Line */
+  _Zp_, /* Separator, Paragraph */
+  _Cc_, /* Other, Control */
+  _Cf_, /* Other, Format */
+  _Cs_, /* Other, Surrogate */
+  _Co_, /* Other, Private Use */
+  _Cn_, /* Other, Not Assigned (no characters in the file have this property) */
+
+  /* Informative Categories */
+  _Lm_, /* Letter, Modifier */
+  _Lo_, /* Letter, Other */
+  _Pc_, /* Punctuation, Connector */
+  _Pd_, /* Punctuation, Dash */
+  _Ps_, /* Punctuation, Open */
+  _Pe_, /* Punctuation, Close */
+  _Pi_, /* Punctuation, Initial quote (may behave like Ps or Pe depending on usage) */
+  _Pf_, /* Punctuation, Final quote (may behave like Ps or Pe depending on usage) */
+  _Po_, /* Punctuation, Other */
+  _Sm_, /* Symbol, Math */
+  _Sc_, /* Symbol, Currency */
+  _Sk_, /* Symbol, Modifier */
+  _So_, /* Symbol, Other */
+
+  /* STklos fictive categories */
+  _Lo_Ll_, /* Lo and Ll such as #\xaa: FEMININE ORDINAL INDICATOR (#\ª) */
+  _Cc_Ws_  /* A control character which is also a white space */
+} utf8_category;
+
+/* The big table of characters */
+///struct utf8_descr {
+///  utf8_char key;       /* the character */
+///  utf8_category cat;   /* its Unicode category */
+///};
+
+#define CH_UPPER(ct)   ((ct) == _Lu_)
+#define CH_LOWER(ct)   ((ct) == _Ll_ || (ct) == _Lo_Ll_)
+#define CH_LETTER(ct)  ((ct) == _Lu_ || (ct) == _Ll_ || (ct) == _Lo_Ll_ ||   \
+                        (ct) == _Lt_ || (ct) == _Lm_ || (ct) == _Lo_    ||   \
+                        (ct) == _Nl_) /* number-letters such as roman IX */
+#define CH_WHITESP(ct) ((ct) == _Zs_ || (ct) == _Zl_ || (ct) == _Zp_   ||    \
+                        (ct) == _Cc_Ws_) /* controls which are spaces */
+
+#define CH_BLANK(ct)    ((ct) == _Zs_) /* SRFI 14 differenciates blans and spaces */
+#define CH_PUNCT(ct)    ((ct) == _Pc_ || (ct) == _Pd_ || (ct) == _Ps_ ||     \
+                         (ct) == _Pe_ || (ct) == _Pi_ || (ct) == _Pf_ ||     \
+                         (ct) == _Po_)
+#define CH_SYMBOL(ct)   ((ct) == _Sm_ || (ct) == _Sc_ || (ct) == _Sk_ ||     \
+                         (ct) == _So_)
+#define CH_TITLE(ct)    ((ct) == _Lt_)
+
 #include "utf8-tables.inc"
 
-static int search_conversion_table(unsigned int ch, struct utf8_conversion_char table[],
-                                   int len) {
+
+static int search_character(unsigned int ch)   /* search a character in big_table */
+{
+  /* search the value in the table by dichotomy */
+  int left, right, i;
+
+  left = 0; right = big_table_length-1;
+  do {
+    i = (left + right) / 2;
+    if (ch == big_table[i])
+      return i;
+    else
+      if (ch < big_table[i])
+        right = i-1;
+      else
+        left = i+1;
+  }
+  while (left <= right);
+
+  /* not found of not in the interval of special character => return -1 */
+  return -1;
+}
+
+
+static int search_conversion_table(unsigned int ch,
+                                   struct utf8_conversion_char table[],
+                                   int len)
+{
   unsigned int min = table[0].key;
   unsigned int max = table[len-1].key;
 
   if (min <= ch && ch <= max) {
-    /* seach the value in the table by dichotomy */
+    /* search the value in the table by dichotomy */
     int left, right, i;
 
     left = 0; right = len-1;
@@ -122,21 +224,22 @@ static int search_conversion_table(unsigned int ch, struct utf8_conversion_char 
   return -1;
 }
 
-static int search_ordered_list(utf8_char ch,  utf8_char table[], int len) {
-  unsigned int min = table[0];
-  unsigned int max = table[len-1];
+
+static int search_special_list(utf8_char ch) {
+  unsigned int min = specials[0].key;
+  unsigned int max = specials[specials_length-1].key;
 
   if (min <= ch && ch <= max) {
-    /* seach the value in the table by dichotomy */
+    /* search the value in the table by dichotomy */
     int left, right, i;
 
-    left = 0; right = len-1;
+    left = 0; right = specials_length-1;
     do {
       i = (left + right) / 2;
-      if (ch == table[i])
-        return table[i];
+      if (ch == specials[i].key)
+        return i;
       else
-        if (ch < table[i])
+        if (ch < specials[i].key)
           right = i-1;
         else
           left = i+1;
@@ -147,10 +250,88 @@ static int search_ordered_list(utf8_char ch,  utf8_char table[], int len) {
   return -1;
 }
 
-// Public version of search_ordered_list
-int STk_valid_utf8_char_codep(utf8_char ch, utf8_char table[], int len)
+/*
+ * STk_full_upper, STk_full_lower and STk_full_fold are used by the Scheme
+ * string converting functions such as string-upper or string-foldcase.
+ * They take a character as input and return 1 to 3 characters.
+ * For instance  #\xfb03 (the "ﬃ" character will return "FFI" in upper-case
+ *
+ */
+
+int STk_full_upper(utf8_char in, utf8_char res[3])
 {
-  return search_ordered_list(ch, table, len);
+  int len = 1;
+  int idx = search_special_list(in);
+
+  if (idx == -1)
+    // Not a special upper for this character
+    res[0] = STk_to_upper(in);
+  else {
+    // This char is special. return te result in res (at most 3 characters)
+    res[0] = specials[idx].upper[0];
+
+    if (specials[idx].upper[1]) {
+      // we have a fold with at least 2 characters
+      res[1] = specials[idx].upper[1];
+      len++;
+
+      if (specials[idx].upper[2]) {
+        // fold char is 3 characters long
+        res[2] = specials[idx].upper[2];
+        len++;
+      }
+    }
+  }
+  return len;
+}
+
+
+int STk_full_lower(utf8_char in, utf8_char res[3])
+{
+  // Lower case is simple: the length does not vary except for character
+  // capital I with a dot above (#\İ code 0x130) which produces two
+  // characters. We do it by hand here to optimize table size.
+  if (in == 0x0130) {
+    res[0] = 0x0069;
+    res[1] = 0x0307;
+    return 2;
+  } else {
+    // all other characters produce only one output character
+    res[0] = STk_to_lower(in);
+    return 1;
+  }
+}
+
+
+int STk_full_fold(utf8_char in, utf8_char res[3])
+{
+  int len = 1;
+  int idx = search_special_list(in);
+
+  if (idx == -1)
+    // Not a special folding for this character
+    res[0] = STk_to_fold(in);
+  else {
+    if (in == 0x130)
+      return STk_full_lower(in, res);
+    else {
+      // This char is special. Return the result in res (at most 3 characters)
+      res[0] = STk_to_lower(specials[idx].upper[0]);
+
+      if (specials[idx].upper[1]) {
+        // we have a fold with at least 2 characters
+        res[1] = STk_to_lower(specials[idx].upper[1]);
+        len++;
+
+        if (specials[idx].upper[2]) {
+          // fold char is 3 characters long
+          res[2] = STk_to_lower(specials[idx].upper[2]);
+          len++;
+        }
+      }
+    }
+  }
+  return len;
 }
 
 /*===========================================================================*\
@@ -315,14 +496,20 @@ CHAR_COMPARE("char-ci>=?", chargei, (charcompi(last,*argv) < 0))
  * digits. The whitespace characters are space, tab, line feed, form feed,
  * and carriage return.
 doc>
- */
-
-DEFINE_PRIMITIVE("char-alphabetic?", char_isalpha, subr1, (SCM c)) {
+*/
+DEFINE_PRIMITIVE("char-alphabetic?", char_isalpha, subr1, (SCM c))
+{
   if (!CHARACTERP(c)) error_bad_char(c);
-  if (STk_use_utf8)
-    return MAKE_BOOLEAN(-1 != search_ordered_list(CHARACTER_VAL(c),
-                                                  letters_table,
-                                                  letters_table_length));
+  if (STk_use_utf8) {
+    int idx = search_character(CHARACTER_VAL(c));
+
+    if (idx >= 0) {
+      utf8_category c = categories[idx];
+      return MAKE_BOOLEAN(CH_LETTER(c));
+    }
+    else
+      return STk_false;
+  }
   else
     return MAKE_BOOLEAN(isalpha(CHARACTER_VAL(c)));
 }
@@ -339,33 +526,60 @@ DEFINE_PRIMITIVE("char-numeric?", char_isdigit, subr1, (SCM c)) {
 }
 
 
-DEFINE_PRIMITIVE("char-whitespace?", char_isspace, subr1, (SCM c)) {
-  if (!CHARACTERP(c)) error_bad_char(c);
-  if (STk_use_utf8)
-    return MAKE_BOOLEAN(-1 != search_ordered_list(CHARACTER_VAL(c),
-                                                  spaces_table,
-                                                  spaces_table_length));
+int STk_char_whitespacep(utf8_char ch)
+{
+  if (STk_use_utf8) {
+    int idx = search_character(ch);
+
+    if (idx >= 0) {
+      utf8_category c = categories[idx];
+      return CH_WHITESP(c);
+    }
+    else
+      return 0;
+  }
   else
-    return MAKE_BOOLEAN(isspace(CHARACTER_VAL(c)));
+    return isspace(ch);
 }
 
-DEFINE_PRIMITIVE("char-upper-case?", char_isupper, subr1, (SCM c)) {
+DEFINE_PRIMITIVE("char-whitespace?", char_isspace, subr1, (SCM c))
+{
   if (!CHARACTERP(c)) error_bad_char(c);
-  if (STk_use_utf8)
-    return MAKE_BOOLEAN(-1 != search_conversion_table(CHARACTER_VAL(c),
-                                                      upper_table,
-                                                      upper_table_length));
+  return  MAKE_BOOLEAN(STk_char_whitespacep(CHARACTER_VAL(c)));
+}
+
+
+DEFINE_PRIMITIVE("char-upper-case?", char_isupper, subr1, (SCM c))
+{
+  if (!CHARACTERP(c)) error_bad_char(c);
+  if (STk_use_utf8) {
+    int idx = search_character(CHARACTER_VAL(c));
+
+    if (idx >= 0) {
+      utf8_category c = categories[idx];
+      return MAKE_BOOLEAN(CH_UPPER(c));
+    }
+    else
+      return STk_false;
+  }
   else
     return MAKE_BOOLEAN(isupper(CHARACTER_VAL(c)));
 }
 
 
-DEFINE_PRIMITIVE("char-lower-case?", char_islower, subr1, (SCM c)) {
+DEFINE_PRIMITIVE("char-lower-case?", char_islower, subr1, (SCM c))
+{
   if (!CHARACTERP(c)) error_bad_char(c);
-  if (STk_use_utf8)
-    return MAKE_BOOLEAN(-1 != search_conversion_table(CHARACTER_VAL(c),
-                                                      lower_table,
-                                                      lower_table_length));
+  if (STk_use_utf8) {
+    int idx = search_character(CHARACTER_VAL(c));
+
+    if (idx >= 0) {
+      utf8_category c = categories[idx];
+      return MAKE_BOOLEAN(CH_LOWER(c));
+    }
+    else
+      return STk_false;
+  }
   else
     return MAKE_BOOLEAN(islower(CHARACTER_VAL(c)));
 }
@@ -378,11 +592,10 @@ DEFINE_PRIMITIVE("char-lower-case?", char_islower, subr1, (SCM c)) {
  * argument if it is a numeric digit (that is, if char-numeric?
  * returns #t), or #f on any other character.
  * @lisp
- * (digit-value
- * (digit-value #\3)        => 3
- * (digit-value #\x0664)    => 4
- * (digit-value #\x0AE6)    => 0
- * (digit-value #\x0EA6)    => #f
+ * (digit-value #\\3)        => 3
+ * (digit-value #\\x0664)    => 4
+ * (digit-value #\\x0AE6)    => 0
+ * (digit-value #\\x0EA6)    => #f
  * @end lisp
 doc>
  */
@@ -471,16 +684,16 @@ doc>
  */
 utf8_char STk_to_upper(utf8_char c) {
   if (STk_use_utf8) {
-    int res = search_conversion_table(c, lower_table, lower_table_length);
-    return (res <= 0) ? c : (utf8_char) res;   // -1: not a lowercase, 0 lower without upper
+    int idx = search_conversion_table(c, uppers_table, uppers_table_length);
+    return (idx <= 0) ? c: (utf8_char) idx;
   } else
     return toupper(c);
 }
 
 utf8_char STk_to_lower(utf8_char c) {
   if (STk_use_utf8) {
-    int res = search_conversion_table(c, upper_table, upper_table_length);
-    return (res <=0) ? c : (utf8_char) res;    // -1: not a lowercase, 0 lower without lower
+    int idx = search_conversion_table(c, lowers_table, lowers_table_length);
+    return (idx <= 0) ? c: (utf8_char) idx;
   } else
     return tolower(c);
 }
@@ -497,6 +710,8 @@ DEFINE_PRIMITIVE("char-downcase", char_downcase, subr1, (SCM c))
   if (!CHARACTERP(c)) error_bad_char(c);
   return MAKE_CHARACTER(STk_to_lower((utf8_char) CHARACTER_VAL(c)));
 }
+
+
 /*
 <doc EXT char-foldcase
  * (char-foldcase char)
@@ -511,65 +726,200 @@ doc>
 utf8_char STk_to_fold(utf8_char c) {
   if (STk_use_utf8) {
     int res = search_conversion_table(c, fold_table, fold_table_length);
-    return (res <=0) ? STk_to_lower(c) : (utf8_char) res;
+    return (res <=0) ? c : (utf8_char) res;
   } else
     return tolower(c);
 }
 
 DEFINE_PRIMITIVE("char-foldcase", char_foldcase, subr1, (SCM c))
 {
-  if (!CHARACTERP(c))  error_bad_char(c);
+  if (!CHARACTERP(c)) error_bad_char(c);
   return MAKE_CHARACTER(STk_to_fold((utf8_char) CHARACTER_VAL(c)));
 }
 
-/* ----------------------------------------------------------------------
- * UTF8 support for char-sets 
- * ---------------------------------------------------------------------- */
 
-static inline SCM make_char_list1(struct utf8_conversion_char *tab, int len)
+/*
+<doc EXT char-utf8-category
+ * (char-utf8-category ch)
+ *
+ * Return the general UTF8 category associated to a character as a Scheme
+ * symbol. For a complete description of the values this function can return, see
+ * https://www.unicode.org/L2/L1999/UnicodeData.html[Unicode documentation].
+ *
+ * @lisp
+ * (char-utf8-category #\\a)     => Ll     ;; lowercase letter
+ * (char-utf8-category #\\A)     => Lu     ;; uppercase letter
+ * @end lisp
+doc>
+*/
+DEFINE_PRIMITIVE("char-utf8-category", char_utf8_category, subr1, (SCM ch))
 {
-  SCM lst = STk_nil;
+  if (!CHARACTERP(ch)) error_bad_char(ch);
+  if (STk_use_utf8) {
+    int idx = search_character(CHARACTER_VAL(ch));
 
-  for (int i = len-1; i >=0; i--) {
-    lst = STk_cons(MAKE_CHARACTER(tab[i].key), lst);
+    if (idx >= 0) {
+      switch (categories[idx]) {
+        case _Lu_: return STk_intern("Lu");
+        case _Ll_: return STk_intern("Ll");
+        case _Lt_: return STk_intern("Lt");
+        case _Mn_: return STk_intern("Mn");
+        case _Mc_: return STk_intern("Mc");
+        case _Me_: return STk_intern("Me");
+        case _Nd_: return STk_intern("Nd");
+        case _Nl_: return STk_intern("Nl");
+        case _No_: return STk_intern("No");
+        case _Zs_: return STk_intern("Zs");
+        case _Zl_: return STk_intern("Zl");
+        case _Zp_: return STk_intern("Zp");
+        case _Cc_: return STk_intern("Cc");
+        case _Cf_: return STk_intern("Cf");
+        case _Cs_: return STk_intern("Cs");
+        case _Co_: return STk_intern("Co");
+        case _Cn_: return STk_intern("Cn");
+
+        case _Lm_: return STk_intern("Lm");
+        case _Lo_: return STk_intern("Lo");
+        case _Pc_: return STk_intern("Pc");
+        case _Pd_: return STk_intern("Pd");
+        case _Ps_: return STk_intern("Ps");
+        case _Pe_: return STk_intern("Pe");
+        case _Pi_: return STk_intern("Pi");
+        case _Pf_: return STk_intern("Pf");
+        case _Po_: return STk_intern("Po");
+        case _Sm_: return STk_intern("Sm");
+        case _Sc_: return STk_intern("Sc");
+        case _Sk_: return STk_intern("Sk");
+        case _So_: return STk_intern("So");
+
+        case _Lo_Ll_: return STk_intern("Lo");   // "Lo_ll"
+        case _Cc_Ws_: return STk_intern("Cc");   // "Cc_Ws"
+      }
+    }
   }
-  return lst;
+  return STk_false;
 }
 
-static inline SCM make_char_list2(utf8_char *tab, int len)
-{
-  SCM lst = STk_nil;
 
-  for (int i = len-1; i >=0; i--) {
-    lst = STk_cons(MAKE_CHARACTER(tab[i]), lst);
-  }
-  return lst;
+/* ----------------------------------------------------------------------
+ * UTF8 support for char-sets
+ * ---------------------------------------------------------------------- */
+
+DEFINE_PRIMITIVE("%valid-char-code?", valid_char_code, subr1, (SCM val))
+{
+  int c;
+
+  if (!INTP(val)) STk_error("bad character code value ~S", val);
+  c = INT_VAL(val);
+
+  return MAKE_BOOLEAN((STk_use_utf8)?
+                      (search_character(c) != -1):
+                      (c >= 0 && c < 256));
 }
 
 
 DEFINE_PRIMITIVE("%uppers-list", uppers_list, subr0, (void))
 {
-  return make_char_list1(upper_table, upper_table_length);
-}
+  SCM res = STk_nil;
+
+  for (int i = 0; i < big_table_length; i++) {
+    utf8_category c = categories[i];
+    if (CH_UPPER(c)) res = STk_cons(MAKE_CHARACTER(big_table[i]), res);
+  }
+  return res;
+ }
+
 
 DEFINE_PRIMITIVE("%lowers-list", lowers_list, subr0, (void))
 {
-  return make_char_list1(lower_table, lower_table_length);
+  SCM res = STk_nil;
+
+  for (int i = 0; i < big_table_length; i++) {
+    utf8_category c = categories[i];
+    if (CH_LOWER(c)) res = STk_cons(MAKE_CHARACTER(big_table[i]), res);
+  }
+  return res;
 }
 
-DEFINE_PRIMITIVE("%digits-list", digits_list, subr0, (void))
-{
-  return make_char_list1(digits_table, digits_table_length);
-}
 
 DEFINE_PRIMITIVE("%letters-list", letters_list, subr0, (void))
 {
-  return make_char_list2(letters_table, letters_table_length);
+  SCM res = STk_nil;
+
+  for (int i = 0; i < big_table_length; i++) {
+    utf8_category c = categories[i];
+    if (CH_LETTER(c)) res = STk_cons(MAKE_CHARACTER(big_table[i]), res);
+  }
+  return res;
 }
 
-DEFINE_PRIMITIVE("%spaces-list", spaces_list, subr0, (void))
+DEFINE_PRIMITIVE("%blanks-list", blanks_list, subr0, (void))
 {
-  return make_char_list2(spaces_table, spaces_table_length);
+  SCM res = STk_nil;
+
+  for (int i = 0; i < big_table_length; i++) {
+    utf8_category c = categories[i];
+    if (CH_BLANK(c)) res = STk_cons(MAKE_CHARACTER(big_table[i]), res);
+  }
+  return res;
+}
+
+
+DEFINE_PRIMITIVE("%punctuations-list", puncts_list, subr0, (void))
+{
+  SCM res = STk_nil;
+
+  for (int i = 0; i < big_table_length; i++) {
+    utf8_category c = categories[i];
+    if (CH_PUNCT(c)) res = STk_cons(MAKE_CHARACTER(big_table[i]), res);
+  }
+  return res;
+}
+
+
+DEFINE_PRIMITIVE("%symbols-list", symbols_list, subr0, (void))
+{
+  SCM res = STk_nil;
+
+  for (int i = 0; i < big_table_length; i++) {
+    utf8_category c = categories[i];
+    if (CH_SYMBOL(c)) res = STk_cons(MAKE_CHARACTER(big_table[i]), res);
+  }
+  return res;
+}
+
+
+DEFINE_PRIMITIVE("%title-case-list", title_case_list, subr0, (void))
+{
+  SCM res = STk_nil;
+
+  for (int i = 0; i < big_table_length; i++) {
+    utf8_category c = categories[i];
+    if (CH_TITLE(c)) res = STk_cons(MAKE_CHARACTER(big_table[i]), res);
+  }
+  return res;
+}
+
+
+DEFINE_PRIMITIVE("%all-list", all_list, subr0, (void))
+{
+  SCM res = STk_nil;
+
+  for (int i = 0; i < big_table_length; i++) {
+    res = STk_cons(MAKE_CHARACTER(big_table[i]), res);
+  }
+  return res;
+}
+
+
+DEFINE_PRIMITIVE("%digits-list", digits_list, subr0, (void))
+{
+  SCM lst = STk_nil;
+
+  for (int i = 0;  i < digits_table_length; i++) {
+    lst = STk_cons(MAKE_CHARACTER(digits_table[i].key), lst);
+  }
+  return lst;
 }
 
 
@@ -604,12 +954,22 @@ int STk_init_char(void)
   ADD_PRIMITIVE(char_upcase);
   ADD_PRIMITIVE(char_downcase);
   ADD_PRIMITIVE(char_foldcase);
+  ADD_PRIMITIVE(char_utf8_category);
+
 
   /* Support for char-sets */
+  ADD_PRIMITIVE(valid_char_code);
   ADD_PRIMITIVE(uppers_list);
   ADD_PRIMITIVE(lowers_list);
   ADD_PRIMITIVE(digits_list);
   ADD_PRIMITIVE(letters_list);
+  ADD_PRIMITIVE(blanks_list);
+  ADD_PRIMITIVE(puncts_list);
+  ADD_PRIMITIVE(symbols_list);
+  ADD_PRIMITIVE(title_case_list);
+  ADD_PRIMITIVE(all_list);
   ADD_PRIMITIVE(digits_list);
+
+
   return TRUE;
 }

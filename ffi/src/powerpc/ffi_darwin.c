@@ -4,6 +4,7 @@
    Copyright (C) 1998 Geoffrey Keating
    Copyright (C) 2001 John Hornkvist
    Copyright (C) 2002, 2006, 2007, 2009, 2010 Free Software Foundation, Inc.
+   Copyright (C) 2026 Anthony Green
 
    FFI support for Darwin and AIX.
    
@@ -31,6 +32,42 @@
 #include <ffi_common.h>
 
 #include <stdlib.h>
+
+
+struct ffi_aix_trampoline_struct {
+    void * code_pointer;	/* Pointer to ffi_closure_ASM */
+    void * toc;			/* TOC */
+    void * static_chain;	/* Pointer to closure */
+};
+
+/* Closure jump table indexes returned by ffi_closure_helper_common and
+   consumed by the jump tables in aix_closure.S.  These mirror the
+   definitions in ffi_powerpc.h, which this file cannot include because
+   it defines its own (differing) FLAG_* and ffi_dblfl.  */
+#define PPC_LD_NONE		0
+#define PPC_LD_R3		1
+#define PPC_LD_R3R4		2
+#define PPC_LD_F32		3
+#define PPC_LD_F64		4
+#define PPC_LD_F128		5
+#define PPC_LD_U8		6
+#define PPC_LD_S8		7
+#define PPC_LD_U16		8
+#define PPC_LD_S16		9
+
+#ifndef POWERPC64
+# define PPC_LD_U32		PPC_LD_R3
+# define PPC_LD_S32		PPC_LD_R3
+# define PPC_LD_PTR		PPC_LD_R3
+# define PPC_LD_I64		PPC_LD_R3R4
+# define PPC_LD_STRUCT		10
+#else
+# define PPC_LD_U32		10
+# define PPC_LD_S32		11
+# define PPC_LD_PTR		PPC_LD_R3
+# define PPC_LD_I64		PPC_LD_R3
+# define PPC_LD_STRUCT		12
+#endif
 
 extern void ffi_closure_ASM (void);
 
@@ -146,6 +183,14 @@ ffi_prep_args (extended_cif *ecif, unsigned long *const stack)
      Rule:
      Return values are referenced by r3, so r4 is the first parameter.  */
 
+  /* The call stubs load r3-r10 from the first NUM_GPR_ARG_REGISTERS
+     words of the parameter area, which cif->bytes always includes, and
+     on Darwin64 the padding of a struct returned in registers is copied
+     back from them.  Clear those words, so that the ones which carry no
+     argument do not pass stale stack contents to the callee or back into
+     the caller's result.  */
+  memset (next_arg, 0, NUM_GPR_ARG_REGISTERS * sizeof (unsigned long));
+
   if (flags & FLAG_RETVAL_REFERENCE)
     *next_arg++ = (unsigned long) (char *) ecif->rvalue;
 
@@ -191,41 +236,34 @@ ffi_prep_args (extended_cif *ecif, unsigned long *const stack)
 #if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
 
 	case FFI_TYPE_LONGDOUBLE:
-#  if defined(POWERPC64) && !defined(POWERPC_DARWIN64)
-	  /* ??? This will exceed the regs count when the value starts at fp13
-	     and it will not put the extra bit on the stack.  */
-	  if (fparg_count < NUM_FPR_ARG_REGISTERS)
-	    *(long double *) fpr_base++ = *(long double *) *p_argv;
-	  else
-	    *(long double *) next_arg = *(long double *) *p_argv;
-	  next_arg += 2;
-	  fparg_count += 2;
-#  else
+	  /* A long double is passed as two doubles.  Each half goes in an
+	     FPR while one is free and always in the parameter save area,
+	     so a value that starts at fp13 is split between fp13 and the
+	     stack.  */
 	  double_tmp = ((double *) *p_argv)[0];
 	  if (fparg_count < NUM_FPR_ARG_REGISTERS)
 	    *fpr_base++ = double_tmp;
 	  *(double *) next_arg = double_tmp;
-#    if defined(POWERPC_DARWIN64)
+#  ifdef POWERPC64
 	  next_arg++;
 	  gp_count++;
-#    else
+#  else
 	  next_arg += 2;
 	  gp_count += 2;
-#    endif
+#  endif
 	  fparg_count++;
 	  double_tmp = ((double *) *p_argv)[1];
 	  if (fparg_count < NUM_FPR_ARG_REGISTERS)
 	    *fpr_base++ = double_tmp;
 	  *(double *) next_arg = double_tmp;
-#    if defined(POWERPC_DARWIN64)
+#  ifdef POWERPC64
 	  next_arg++;
 	  gp_count++;
-#    else
+#  else
 	  next_arg += 2;
 	  gp_count += 2;
-#    endif
-	  fparg_count++;
 #  endif
+	  fparg_count++;
 	  FFI_ASSERT(flags & FLAG_FP_ARGUMENTS);
 	  break;
 #endif
@@ -475,6 +513,18 @@ darwin64_pass_struct_floats (ffi_type *s, char *src,
   *fprs = fpr_base;
 }
 
+/* Is S, a struct of four bytes, just one float?  The float may be wrapped
+   in nested structs; it is passed and returned in an FPR all the same, as
+   darwin64_scan_struct_for_floats counts it.  */
+static int
+darwin64_struct_is_float_p (ffi_type *s)
+{
+  while (s->type == FFI_TYPE_STRUCT && s->elements[0] != NULL)
+    s = s->elements[0];
+
+  return s->type == FFI_TYPE_FLOAT;
+}
+
 /* Darwin64 special rules.
    Break out a struct into params and float registers.  */
 static void
@@ -491,9 +541,7 @@ darwin64_pass_struct_by_value (ffi_type *s, char *src, unsigned size,
 
   /* First... special cases.  */
   if (size < 3
-      || (size == 4 
-	  && s->elements[0] 
-	  && s->elements[0]->type != FFI_TYPE_FLOAT))
+      || (size == 4 && !darwin64_struct_is_float_p (s)))
     {
       /* Must be at least one GPR, padding is unspecified in value, 
 	 let's make it zero.  */
@@ -579,12 +627,16 @@ darwin64_struct_floats_to_mem (ffi_type *s, char *dest, double *fprs, unsigned *
 static void
 darwin_adjust_aggregate_sizes (ffi_type *s)
 {
-  int i;
+  int i, final_align = 1, stored_member_align = 1;
+  size_t size = 0;
 
   if (s->type != FFI_TYPE_STRUCT)
     return;
 
-  s->size = 0;
+  /* S may already be laid out and in use by other cifs, whose ffi_call
+     and closures read S->size at call time, possibly in another thread.
+     Accumulate the layout in locals and store it once, so that S never
+     holds a partial value.  */
   for (i = 0; s->elements[i] != NULL; i++)
     {
       ffi_type *p;
@@ -593,6 +645,8 @@ darwin_adjust_aggregate_sizes (ffi_type *s)
       p = s->elements[i];
       if (p->type == FFI_TYPE_STRUCT)
 	darwin_adjust_aggregate_sizes (p);
+      if (p->alignment > stored_member_align)
+	stored_member_align = p->alignment;
 #if defined(POWERPC_DARWIN64)
       /* Natural alignment for all items.  */
       align = p->alignment;
@@ -607,55 +661,167 @@ darwin_adjust_aggregate_sizes (ffi_type *s)
 	/* .. or align is 4.  */
 	align = 4;
 #endif
+      if (align > final_align)
+	final_align = align;
       /* Pad, if necessary, before adding the current item.  */
-      s->size = FFI_ALIGN(s->size, align) + p->size;
+      size = FFI_ALIGN(size, align) + p->size;
     }
-  
-  s->size = FFI_ALIGN(s->size, s->alignment);
-  
+
+  /* Derive the alignment from the members, like the size, rather than
+     from what an earlier layout left in S: the promotion below is kept in
+     S, and padding with a stale value made the size depend on how often S
+     had been laid out before.  */
+
   /* This should not be necessary on m64, but harmless.  */
   if (s->elements[0]->type == FFI_TYPE_UINT64
       || s->elements[0]->type == FFI_TYPE_SINT64
       || s->elements[0]->type == FFI_TYPE_DOUBLE
       || s->elements[0]->alignment == 8)
-    s->alignment = s->alignment > 8 ? s->alignment : 8;
-  /* Do not add additional tail padding.  */
+    final_align = final_align > 8 ? final_align : 8;
+
+  /* An alignment larger than that of every member cannot come from a
+     layout, generic or ours: the caller declared it (an over-aligned
+     struct described with its own size and alignment).  Keep it, as the
+     layout always has.  An alignment left behind by an earlier layout
+     never exceeds what the rules above derive again.  */
+  if (s->alignment > stored_member_align && s->alignment > final_align)
+    final_align = s->alignment;
+
+  /* Pad the size to the final alignment, as the compiler does.  */
+  s->alignment = final_align;
+  s->size = FFI_ALIGN(size, final_align);
+}
+
+/* Return an upper bound for the size that the generic layout
+   (initialize_aggregate in prep_cif.c) can have stored in the struct S,
+   and in *ALIGN_BOUND, if not NULL, one for its alignment.  The generic
+   layout may have run while a member type still had an alignment of 8 that
+   an AIX layout of it as an outer-most type left there, or a size that the
+   generic layout computed from such an alignment, so take the larger of
+   the stored values and of the bounds of the members.  */
+
+static size_t
+aix_generic_size_bound (const ffi_type *s, size_t *align_bound)
+{
+  size_t size = 0, align = 1;
+  int i;
+
+  for (i = 0; s->elements[i] != NULL; i++)
+    {
+      const ffi_type *m = s->elements[i];
+      size_t msize = m->size, malign = m->alignment;
+
+      if (m->type == FFI_TYPE_STRUCT)
+	{
+	  size_t a, b = aix_generic_size_bound (m, &a);
+	  if (b > msize)
+	    msize = b;
+	  if (a > malign)
+	    malign = a;
+	}
+      if (malign == 0)
+	malign = 1;
+      if (malign > align)
+	align = malign;
+      size = FFI_ALIGN(size, malign) + msize;
+    }
+
+  if (align_bound != NULL)
+    *align_bound = align;
+  return FFI_ALIGN(size, align);
 }
 
 /* Adjust the size of S to be correct for AIX.
-   Word-align double unless it is the first member of a structure.  */
+   Word-align double unless it is the first member of a structure recursively.
+   Store the offsets of the members of S in OFFSETS unless it is NULL.
+   Return non-zero if we found a recursive first member aggregate of interest. */
 
-static void
-aix_adjust_aggregate_sizes (ffi_type *s)
+static int
+aix_adjust_aggregate_sizes (ffi_type *s, int outer_most_type_or_first_member,
+			    size_t *offsets)
 {
-  int i;
+  int i, nested_first_member=0, final_align, rc=0;
+  int first_member_align=0, member_align=1;
+  size_t size = 0;
 
   if (s->type != FFI_TYPE_STRUCT)
-    return;
+    return 0;
 
-  s->size = 0;
+  /* S may already be laid out and in use by other cifs, whose ffi_call
+     and closures read S->size at call time, possibly in another thread.
+     Accumulate the layout in locals and store it once, so that S never
+     holds a partial value.  */
   for (i = 0; s->elements[i] != NULL; i++)
     {
-      ffi_type *p;
+      ffi_type p;
       int align;
-      
-      p = s->elements[i];
-      aix_adjust_aggregate_sizes (p);
-      align = p->alignment;
-      if (i != 0 && p->type == FFI_TYPE_DOUBLE)
-	align = 4;
-      s->size = FFI_ALIGN(s->size, align) + p->size;
+
+      /* nested aggregates layout differently on AIX, so take a copy of the type */
+      p = *(s->elements[i]);
+      if (i == 0)
+        nested_first_member = aix_adjust_aggregate_sizes(&p, outer_most_type_or_first_member, NULL);
+      else
+        aix_adjust_aggregate_sizes(&p, 0, NULL);
+      align = p.alignment;
+      if (i == 0)
+        first_member_align = align;
+      if (i != 0 && p.type == FFI_TYPE_DOUBLE)
+        align = 4;
+      if (align > member_align)
+        member_align = align;
+      size = FFI_ALIGN(size, align);
+      if (offsets != NULL)
+        offsets[i] = size;
+      size += p.size;
     }
-  
-  s->size = FFI_ALIGN(s->size, s->alignment);
-  
-  if (s->elements[0]->type == FFI_TYPE_UINT64
-      || s->elements[0]->type == FFI_TYPE_SINT64
-      || s->elements[0]->type == FFI_TYPE_DOUBLE
-      || s->elements[0]->alignment == 8)
-    s->alignment = s->alignment > 8 ? s->alignment : 8;
-  /* Do not add additional tail padding.  */
+
+  /* Recompute the alignment from the members, as done for the size: S may be
+     a shared type whose stored alignment was raised to 8 below when it was
+     last laid out as an outer-most type or first member, which must not leak
+     into its layout as a later member (or into that of its enclosing type).
+     For the same reason the first member is tested via its adjusted copy.  */
+  final_align = member_align;
+  if ((s->elements[0]->type == FFI_TYPE_UINT64
+          || s->elements[0]->type == FFI_TYPE_SINT64
+          || s->elements[0]->type == FFI_TYPE_DOUBLE
+          || first_member_align == 8 || nested_first_member)) {
+      final_align = member_align > 8 ? member_align : 8;
+      rc=1;
+      /* still use the adjusted alignment to calculate tail padding, but don't adjust the types alignment if
+         we aren't in the recursive first position */
+      if (outer_most_type_or_first_member)
+        member_align = final_align;
+  }
+
+  /* A union is emulated by a struct with one element and the size of the
+     whole union (see the manual), which can exceed the layout of that
+     element: keep such a caller-declared size, as ffi_prep_cif does.  A
+     size the generic layout computed may be larger than the AIX one only
+     through alignments that an earlier AIX layout left in the member
+     types, and does not exceed aix_generic_size_bound; replace those.  */
+  if (s->size > size && s->size > aix_generic_size_bound (s, NULL))
+    size = s->size;
+
+  s->alignment = member_align;
+  s->size = FFI_ALIGN(size, final_align);
+  return rc;
 }
+
+#ifdef FFI_TARGET_SPECIFIC_STRUCT_LAYOUT
+/* For ffi_get_struct_offsets.  S has the machine-independent layout;
+   give it the size that ffi_prep_cif_machdep would on AIX and store the
+   offsets of its members in OFFSETS.  The alignment
+   of S is not raised to 8 as it is for the types of a cif, so that S can
+   still be nested as a later member of another struct at the offset the
+   compiler uses; the AIX call path does not read it.  */
+ffi_status FFI_HIDDEN
+ffi_adjust_struct_layout_machdep (ffi_abi abi, ffi_type *s, size_t *offsets)
+{
+  if (abi == FFI_AIX)
+    aix_adjust_aggregate_sizes (s, 0, offsets);
+  return FFI_OK;
+}
+#endif
 
 /* Perform machine dependent cif processing.  */
 ffi_status
@@ -682,9 +848,9 @@ ffi_prep_cif_machdep (ffi_cif *cif)
 
   if (cif->abi == FFI_AIX)
     {
-      aix_adjust_aggregate_sizes (cif->rtype);
+      aix_adjust_aggregate_sizes (cif->rtype, 1, NULL);
       for (i = 0; i < cif->nargs; i++)
-	aix_adjust_aggregate_sizes (cif->arg_types[i]);
+	aix_adjust_aggregate_sizes (cif->arg_types[i], 1, NULL);
     }
 
   /* Space for the frame pointer, callee's LR, CR, etc, and for
@@ -840,9 +1006,13 @@ ffi_prep_cif_machdep (ffi_cif *cif)
 	case FFI_TYPE_STRUCT:
 	  size_al = (*ptr)->size;
 #if defined(POWERPC_DARWIN64)
+	  /* ffi_prep_args aligns its single next_arg pointer, which also
+	     counts the words of FP scalars that are kept in fparg_count
+	     here, so the padding cannot be derived from intarg_count.
+	     Reserve the worst case.  */
 	  align_words = (*ptr)->alignment >> 3;
-	  if (align_words)
-	    intarg_count = FFI_ALIGN(intarg_count, align_words);
+	  if (align_words > 1)
+	    intarg_count += align_words - 1;
 	  /* Base size of the struct.  */
 	  intarg_count += (size_al + 7) / 8;
 	  /* If 16 bytes then don't worry about floats.  */
@@ -1173,12 +1343,12 @@ typedef union
   double d;
 } ffi_dblfl;
 
-ffi_type *
+int
 ffi_closure_helper_DARWIN (ffi_closure *, void *,
 			   unsigned long *, ffi_dblfl *);
 
 #if defined (FFI_GO_CLOSURES)
-ffi_type *
+int
 ffi_go_closure_helper_DARWIN (ffi_go_closure*, void *,
 			      unsigned long *, ffi_dblfl *);
 #endif
@@ -1190,7 +1360,7 @@ ffi_go_closure_helper_DARWIN (ffi_go_closure*, void *,
    up space for a return value, ffi_closure_ASM invokes the
    following helper function to do most of the work.  */
 
-static ffi_type *
+static int
 ffi_closure_helper_common (ffi_cif* cif,
 			   void (*fun)(ffi_cif*, void*, void**, void*),
 			   void *user_data, void *rvalue,
@@ -1200,19 +1370,18 @@ ffi_closure_helper_common (ffi_cif* cif,
      pgr is the pointer to where r3-r10 are stored in ffi_closure_ASM
      pfr is the pointer to where f1-f13 are stored in ffi_closure_ASM.  */
 
-  typedef double ldbits[2];
-
-  union ldu
-  {
-    ldbits lb;
-    long double ld;
-  };
-
   void **          avalue;
   ffi_type **      arg_types;
   long             i, avn;
   ffi_dblfl *      end_pfr = pfr + NUM_FPR_ARG_REGISTERS;
   unsigned         size_al;
+  int              struct_ret_by_value = 0;
+  /* When a struct is returned by value, ffi_closure_ASM's jump-table
+     dispatch carries only a small integer return code (see PPC_LD_* above),
+     with no room for cif->rtype.  We hand cif->rtype back in the first
+     parameter-save slot -- which is dead by the time we return -- for the
+     PPC_LD_STRUCT fragment in darwin_closure.S to recover.  */
+  unsigned long *  pgr0 = pgr;
 #if defined(POWERPC_DARWIN64)
   unsigned 	   fpsused = 0;
 #endif
@@ -1221,23 +1390,17 @@ ffi_closure_helper_common (ffi_cif* cif,
 
   if (cif->rtype->type == FFI_TYPE_STRUCT)
     {
-#if defined(POWERPC_DARWIN64)
-      if (!darwin64_struct_ret_by_value_p (cif->rtype))
+      /* Use the return convention that ffi_prep_cif_machdep chose for this
+	 cif instead of deciding again from cif->rtype, which may be shared
+	 with another cif that is being prepared.  */
+      if (cif->flags & FLAG_RETVAL_REFERENCE)
 	{
-    	  /* Won't fit into the regs - return by ref.  */
+	  /* Won't fit into the regs - return by ref.  */
 	  rvalue = (void *) *pgr;
 	  pgr++;
 	}
-#elif defined(DARWIN_PPC)
-      if (cif->rtype->size > 4)
-	{
-	  rvalue = (void *) *pgr;
-	  pgr++;
-	}
-#else /* assume we return by ref.  */
-      rvalue = (void *) *pgr;
-      pgr++;
-#endif
+      else
+	struct_ret_by_value = 1;
     }
 
   i = 0;
@@ -1284,23 +1447,22 @@ ffi_closure_helper_common (ffi_cif* cif,
 	  size_al = arg_types[i]->size;
 #if defined(POWERPC_DARWIN64)
 	  pgr = (unsigned long *)FFI_ALIGN((char *)pgr, arg_types[i]->alignment);
-	  if (size_al < 3 || size_al == 4)
-	    {
-	      avalue[i] = ((char *)pgr)+8-size_al;
-	      if (arg_types[i]->elements[0]->type == FFI_TYPE_FLOAT
-		  && fpsused < NUM_FPR_ARG_REGISTERS)
-		{
-		  *(float *)pgr = (float) *(double *)pfr;
-		  pfr++;
-		  fpsused++;
-		}
-	    }
-	  else 
+	  /* Must match darwin64_pass_struct_by_value: a struct that is
+	     one float arrives in an FPR and is handled below.  */
+	  if (size_al < 3
+	      || (size_al == 4
+		  && !darwin64_struct_is_float_p (arg_types[i])))
+	    avalue[i] = ((char *)pgr)+8-size_al;
+	  else
 	    {
 	      if (size_al != 16)
-		pfr = (ffi_dblfl *) 
+		{
+		  /* Scalar FP arguments have used up FPRs as well.  */
+		  fpsused = NUM_FPR_ARG_REGISTERS - (end_pfr - pfr);
+		  pfr = (ffi_dblfl *)
 		    darwin64_struct_floats_to_mem (arg_types[i], (char *)pgr,
 						   (double *)pfr, &fpsused);
+		}
 	      avalue[i] = pgr;
 	    }
 	  pgr += (size_al + 7) / 8;
@@ -1404,13 +1566,13 @@ ffi_closure_helper_common (ffi_cif* cif,
 	    }
 	  /* Here we have the situation where one part of the long double
 	     is stored in fpr13 and the other part is already on the stack.
-	     We use a union to pass the long double to avalue[i].  */
+	     Complete the value in its parameter words, as for POWERPC64:
+	     copy the first half (one double) from fpr13 in front of the
+	     second half.  */
 	  else if (pfr + 1 == end_pfr)
 	    {
-	      union ldu temp_ld;
-	      memcpy (&temp_ld.lb[0], pfr, sizeof(ldbits));
-	      memcpy (&temp_ld.lb[1], pgr + 2, sizeof(ldbits));
-	      avalue[i] = &temp_ld.ld;
+	      memcpy (pgr, pfr, sizeof (double));
+	      avalue[i] = pgr;
 	      pfr++;
 	    }
 	  else
@@ -1430,10 +1592,53 @@ ffi_closure_helper_common (ffi_cif* cif,
   (fun) (cif, rvalue, avalue, user_data);
 
   /* Tell ffi_closure_ASM to perform return type promotions.  */
-  return cif->rtype;
+  switch (cif->rtype->type)
+    {
+    case FFI_TYPE_VOID:
+      return PPC_LD_NONE;
+    case FFI_TYPE_STRUCT:
+      /* A by-reference struct return needs nothing further here: the result
+	 was written straight to the caller's buffer.  A by-value struct
+	 return is loaded into registers by darwin_closure.S, which needs
+	 cif->rtype -- hand it back in the first parameter-save slot.  */
+      if (struct_ret_by_value)
+	{
+	  *pgr0 = (unsigned long) cif->rtype;
+	  return PPC_LD_STRUCT;
+	}
+      return PPC_LD_NONE;
+    case FFI_TYPE_FLOAT:
+      return PPC_LD_F32;
+    case FFI_TYPE_DOUBLE:
+      return PPC_LD_F64;
+#if FFI_TYPE_DOUBLE != FFI_TYPE_LONGDOUBLE
+    case FFI_TYPE_LONGDOUBLE:
+      return PPC_LD_F128;
+#endif
+    case FFI_TYPE_UINT8:
+      return PPC_LD_U8;
+    case FFI_TYPE_SINT8:
+      return PPC_LD_S8;
+    case FFI_TYPE_UINT16:
+      return PPC_LD_U16;
+    case FFI_TYPE_SINT16:
+      return PPC_LD_S16;
+    case FFI_TYPE_UINT32:
+      return PPC_LD_U32;
+    case FFI_TYPE_INT:
+    case FFI_TYPE_SINT32:
+      return PPC_LD_S32;
+    case FFI_TYPE_POINTER:
+      return PPC_LD_PTR;
+    case FFI_TYPE_UINT64:
+    case FFI_TYPE_SINT64:
+      return PPC_LD_I64;
+    default:
+      abort();
+    }
 }
 
-ffi_type *
+int
 ffi_closure_helper_DARWIN (ffi_closure *closure, void *rvalue,
 			   unsigned long *pgr, ffi_dblfl *pfr)
 {
@@ -1442,7 +1647,7 @@ ffi_closure_helper_DARWIN (ffi_closure *closure, void *rvalue,
 }
 
 #if defined (FFI_GO_CLOSURES)
-ffi_type *
+int
 ffi_go_closure_helper_DARWIN (ffi_go_closure *closure, void *rvalue,
 			      unsigned long *pgr, ffi_dblfl *pfr)
 {

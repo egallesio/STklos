@@ -1,7 +1,7 @@
 /*
  * v m . h                              -- The STklos Virtual Machine
  *
- * Copyright © 2000-2023 Erick Gallesio <eg@stklos.net>
+ * Copyright © 2000-2026 Erick Gallesio <eg@stklos.net>
  *
  *
  * This program is free software; you can redistribute it and/or modify
@@ -35,10 +35,12 @@
 #include <signal.h>
 #include "stklosconf.h"
 
-typedef struct {        /* simple wrapper around jmp_buf */
-  jmp_buf j;
-  sigset_t blocked;
-} jbuf;
+// Could be defined with sigsetjmp or siglongjmp, if saving/restroring signal masks
+// is needed. sigsetjmp and siglongjmp are REALLY slower. For now, we can only use
+// the basic setjmp/longjmp primitives.
+#define JBUF                    jmp_buf
+#define MY_SETJMP(jb)           setjmp(jb)
+#define MY_LONGJMP(jb, val)     longjmp(jb, val)
 
 
 /*===========================================================================*\
@@ -54,7 +56,7 @@ struct continuation_obj {
   int ssize;                    /* Scheme stack size */
   void *sstart, *send;          /* Start and end of the Scheme stack */
 
-  jbuf state;
+  JBUF state;
   int fresh;
   STk_instr *pc;                /* VM registers */
   SCM *fp;
@@ -62,7 +64,7 @@ struct continuation_obj {
   SCM env;
   SCM *constants;
   SCM *handlers;
-  jbuf *jb;
+  JBUF *jb;
   void *cstack;
   void *sstack;
 };
@@ -110,32 +112,38 @@ SCM STk_global_store_alias(SCM descr, SCM v, SCM old);    // Link v -> old
 \*===========================================================================*/
 
 #define MAX_VALS 8      /* static number of values      */
+#define CELL_POOL_SZ 10 /* size of the pool cells       */
 
 typedef struct {
-  STk_instr *pc;        /* Program Counter              */
-  SCM *fp;              /* Frame pointer                */
-  SCM *sp;              /* Stack pointer                */
-  SCM val;              /* Current value register       */
-  SCM env;              /* Current environment register */
-  SCM *constants;       /* Constants of current code    */
-  SCM *handlers;        /* Exceptions handlers          */
+  STk_instr *pc;               /* Program Counter                            */
+  SCM *fp;                     /* Frame pointer                              */
+  SCM *sp;                     /* Stack pointer                              */
+  SCM val;                     /* Current value register                     */
+  SCM env;                     /* Current environment register               */
+  SCM *constants;              /* Constants of current code                  */
+  SCM *handlers;               /* Exceptions handlers                        */
 
-  SCM r1, r2;           /* general registers             */
+  SCM r1, r2;                  /* general registers                          */
 
-  SCM vals[MAX_VALS];   /* registers for multiple values */
-  int valc;             /* # of multiple values          */
+  SCM vals[MAX_VALS];          /* registers for multiple values              */
+  int valc;                    /* # of multiple values                       */
 
-  jbuf *top_jmp_buf;
-  void *start_stack;
+  size_t allocations;          /* # of allocations in the VM                  */
+  size_t bytes_allocated;      /* bytes allocated                             */
+  SCM cell_pool[CELL_POOL_SZ]; /* pool of (eventually) pre-allocated cells    */
+  JBUF *top_jmp_buf;
+  void *start_stack;           /* start address for the C stack. initialized
+                                  in the file thread-{common,none,pthreads}.c */
 
   SCM *stack;
   int stack_len;
   SCM current_module;
-  SCM iport, oport,eport; /* Standard ports */
-  SCM scheme_thread;      /* Scheme associated thread   */
+  SCM iport, oport,eport;      /* Standard ports                              */
+  SCM scheme_thread;           /* Scheme associated thread                    */
   SCM dynwind_stack;
 } vm_thread_t;
 
 
 vm_thread_t *STk_allocate_vm(int stack_size);
 vm_thread_t *STk_get_current_vm(void);
+void STk_vm_inc_allocs(vm_thread_t *vm, size_t n);

@@ -1,6 +1,6 @@
 /* -----------------------------------------------------------------------
    ffi_linux64.c - Copyright (C) 2013 IBM
-                   Copyright (C) 2011 Anthony Green
+                   Copyright (C) 2011, 2026 Anthony Green
                    Copyright (C) 2011 Kyle Moffett
                    Copyright (C) 2008 Red Hat, Inc
                    Copyright (C) 2007, 2008 Free Software Foundation, Inc
@@ -29,6 +29,8 @@
    ----------------------------------------------------------------------- */
 
 #include "ffi.h"
+#include <tramp.h>
+#include <stdlib.h>
 
 #ifdef POWERPC64
 #include "ffi_common.h"
@@ -59,6 +61,17 @@ ffi_prep_types_linux64 (ffi_abi abi)
       ffi_type_longdouble.size = 16;
       ffi_type_longdouble.alignment = 16;
     }
+#ifdef FFI_TARGET_HAS_COMPLEX_TYPE
+  /* _Complex long double is two halves of whatever long double just became.
+     Its size comes from sizeof(_Complex long double) at build time, which is
+     only right for the ABI libffi itself was built for, so keep it in step.
+     Leaving it behind makes the type disagree with its own element: a caller
+     that asks for the other long double width would get a return value copied
+     at cif->rtype->size (wrong by 16 bytes either way) and structs containing
+     the type laid out to the build-time size.  */
+  ffi_type_complex_longdouble.size = 2 * ffi_type_longdouble.size;
+  ffi_type_complex_longdouble.alignment = ffi_type_longdouble.alignment;
+#endif
 }
 #endif
 
@@ -94,10 +107,41 @@ discover_homogeneous_aggregate (ffi_abi abi,
       *elnum = 1;
       return (int) t->type;
 
+#ifdef FFI_TARGET_HAS_COMPLEX_TYPE
+    case FFI_TYPE_COMPLEX:
+      /* Count complex of an FP base as two elements of that base, so a
+	 struct containing complex members is recognised as an HFA.  This
+	 only affects FFI_TYPE_COMPLEX *inside* structs; the top-level
+	 complex arg path has its own case in the cif/args/closure loops
+	 and never reaches the FFI_TYPE_STRUCT branches.  */
+      {
+	unsigned int inner_elnum = 0;
+	unsigned int inner
+	  = discover_homogeneous_aggregate (abi, t->elements[0], &inner_elnum);
+	if (inner == FFI_TYPE_FLOAT || inner == FFI_TYPE_DOUBLE
+	    || inner == FFI_TYPE_LONGDOUBLE)
+	  {
+	    /* A _Complex of an FP base counts as two of that base: an
+	       FP-HFA struct member.  For IBM-128 long double each half is
+	       itself two FPRs (inner_elnum == 2), so a _Complex long double
+	       contributes four FPRs.  */
+	    *elnum = 2 * inner_elnum;
+	    return inner;
+	  }
+	return 0;
+      }
+#endif
+
     case FFI_TYPE_STRUCT:;
       {
-	unsigned int base_elt = 0, total_elnum = 0;
+	unsigned int base_elt = 0, max_elnum = 0;
+	size_t total_elnum = 0, elt_size, size, count;
 	ffi_type **el = t->elements;
+#if _CALL_ELF == 2
+	/* At most eight elements, none larger than an IEEE long double.  */
+	if (t->size > 8 * sizeof (float128))
+	  return 0;
+#endif
 	while (*el)
 	  {
 	    unsigned int el_elt, el_elnum = 0;
@@ -107,22 +151,87 @@ discover_homogeneous_aggregate (ffi_abi abi,
 	      return 0;
 	    base_elt = el_elt;
 	    total_elnum += el_elnum;
-#if _CALL_ELF == 2
-	    if (total_elnum > 8)
-	      return 0;
-#else
-	    if (total_elnum > 1)
+	    if (el_elnum > max_elnum)
+	      max_elnum = el_elnum;
+#if _CALL_ELF != 2
+	    /* ELFv1 has no homogeneous aggregates, but the compiler gives
+	       a struct with a single floating-point member the mode of
+	       that member and passes it like the scalar.  That includes a
+	       single IBM long double, which counts as two elements.  */
+	    if (el != t->elements
+		|| (total_elnum > 1
+		    && !(el_elt == FFI_TYPE_LONGDOUBLE && total_elnum == 2)))
 	      return 0;
 #endif
 	    el++;
 	  }
-	*elnum = total_elnum;
+	if (base_elt == 0)
+	  return 0;
+
+	/* A homogeneous aggregate has no padding, so its size says how
+	   many elements it has.  The element list alone does not: a union
+	   is described as a struct with the size and alignment of the
+	   union, and with either its largest member or all of its members
+	   as elements.  The members of a struct add up to its size; of the
+	   members of a union, the largest has that size.  */
+	if (base_elt == FFI_TYPE_FLOAT)
+	  elt_size = sizeof (float);
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	else if (base_elt == FFI_TYPE_LONGDOUBLE
+		 && (abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
+	  elt_size = sizeof (float128);
+#endif
+	else
+	  /* An IBM long double counts as two doubles.  */
+	  elt_size = sizeof (double);
+	if (t->size == 0)
+	  /* A nested struct that ffi_prep_cif has not laid out, because
+	     the type it is in came with a size.  */
+	  count = total_elnum;
+	else
+	  {
+	    size = FFI_ALIGN (t->size, t->alignment);
+	    count = size / elt_size;
+	    if (size != count * elt_size
+		|| (count != total_elnum && count != max_elnum))
+	      return 0;
+	  }
+#if _CALL_ELF == 2
+	if (count > 8)
+	  return 0;
+#endif
+	*elnum = count;
 	return base_elt;
       }
 
     default:
       return 0;
     }
+}
+
+
+/* Whether a struct argument is subject to the FFI_LINUX_STRUCT_ALIGN
+   quadword alignment in the parameter save area.  ELT is what
+   discover_homogeneous_aggregate returned for it.  A struct that is
+   passed as float, double or IBM long double elements (a homogeneous
+   aggregate under ELFv2, a struct with a single such member under
+   ELFv1) occupies the doublewords its members would as separate
+   arguments, so it is only doubleword aligned even though the struct's
+   alignment is 16 (IBM long double).  IEEE128 aggregates are passed in
+   vector registers and keep the quadword alignment.  */
+static int
+struct_align_applies (ffi_abi abi, unsigned int elt)
+{
+  if ((abi & FFI_LINUX_STRUCT_ALIGN) == 0)
+    return 0;
+  if (elt == FFI_TYPE_FLOAT || elt == FFI_TYPE_DOUBLE)
+    return 0;
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+  if (elt == FFI_TYPE_LONGDOUBLE
+      && (abi & FFI_LINUX_LONG_DOUBLE_IEEE128) == 0)
+    return 0;
+#endif
+  return 1;
 }
 
 
@@ -194,9 +303,6 @@ homogeneous:
       flags |= FLAG_RETURNS_FP;
       break;
 
-    case FFI_TYPE_UINT128:
-      flags |= FLAG_RETURNS_128BITS;
-      /* Fall through.  */
     case FFI_TYPE_UINT64:
     case FFI_TYPE_SINT64:
     case FFI_TYPE_POINTER:
@@ -224,6 +330,52 @@ homogeneous:
     case FFI_TYPE_VOID:
       flags |= FLAG_RETURNS_NOTHING;
       break;
+
+#ifdef FFI_TARGET_HAS_COMPLEX_TYPE
+    case FFI_TYPE_COMPLEX:
+      rtype = cif->rtype->elements[0]->type;
+      switch (rtype)
+        {
+        case FFI_TYPE_FLOAT:
+        case FFI_TYPE_DOUBLE:
+          /* float/double _Complex are returned in (f1, f2), matching
+             the assembly path for a 2-element FP HFA.  */
+          flags |= FLAG_RETURNS_SMST;
+          goto homogeneous;
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+        case FFI_TYPE_LONGDOUBLE:
+          if ((cif->abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
+            {
+              /* IEEE-128 _Complex long double: real in v2, imag in v3.
+                 Return via the vector-homogeneous small-struct path.  */
+              flags |= FLAG_RETURNS_SMST | FLAG_RETURNS_VEC;
+              break;
+            }
+          /* IBM-128 _Complex long double is returned like a homogeneous
+             aggregate of doubles: real in f1:f2, imag in f3:f4.  (For a
+             64-bit long double this reduces to the FFI_TYPE_DOUBLE case,
+             real in f1 and imag in f2.)  */
+          flags |= FLAG_RETURNS_SMST;
+          rtype = FFI_TYPE_DOUBLE;
+          goto homogeneous;
+#endif
+        case FFI_TYPE_INT:
+        case FFI_TYPE_SINT8:  case FFI_TYPE_UINT8:
+        case FFI_TYPE_SINT16: case FFI_TYPE_UINT16:
+        case FFI_TYPE_SINT32: case FFI_TYPE_UINT32:
+        case FFI_TYPE_SINT64: case FFI_TYPE_UINT64:
+        case FFI_TYPE_POINTER:
+          /* Integer-typed _Complex: real returned in r3, imag in r4.
+             Take the .Lsmall_struct return path (FLAG_RETURNS_SMST
+             without FP/VEC) and let the bounce-buffer logic in
+             ffi_call_int repack the two halves.  */
+          flags |= FLAG_RETURNS_SMST;
+          break;
+        default:
+          return FFI_BAD_TYPEDEF;
+        }
+      break;
+#endif
 
     default:
       /* Returns 32-bit integer, or similar.  Nothing to do here.  */
@@ -258,12 +410,18 @@ homogeneous:
 	case FFI_TYPE_FLOAT:
 	  fparg_count++;
 	  intarg_count++;
-	  if (fparg_count > NUM_FPR_ARG_REGISTERS64)
+	  /* A floating point value that finds no FPR is passed in the GPR
+	     for its doubleword if there is one, and only goes to memory
+	     (so the caller must allocate a parameter save area) once
+	     the doubleword is beyond the eight that map to GPRs.  */
+	  if (fparg_count > NUM_FPR_ARG_REGISTERS64
+	      && intarg_count > NUM_GPR_ARG_REGISTERS64)
 	    flags |= FLAG_ARG_NEEDS_PSAVE;
 	  break;
 
 	case FFI_TYPE_STRUCT:
-	  if ((cif->abi & FFI_LINUX_STRUCT_ALIGN) != 0)
+	  elt = discover_homogeneous_aggregate (cif->abi, *ptr, &elnum);
+	  if (struct_align_applies (cif->abi, elt))
 	    {
 	      align = (*ptr)->alignment;
 	      if (align > 16)
@@ -272,8 +430,17 @@ homogeneous:
 	      if (align > 1)
 		intarg_count = FFI_ALIGN (intarg_count, align);
 	    }
+#if _CALL_ELF == 2 && FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	  /* Like the scalar, a homogeneous aggregate of IEEE-128 long
+	     doubles is quadword aligned whatever FFI_LINUX_STRUCT_ALIGN
+	     or its alignment field says: ffi_prep_args64 steps through it
+	     16 bytes at a time and only meets gpr_end from an aligned
+	     start.  */
+	  if (elt == FFI_TYPE_LONGDOUBLE
+	      && (cif->abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
+	    intarg_count = FFI_ALIGN (intarg_count, 2);
+#endif
 	  intarg_count += ((*ptr)->size + 7) / 8;
-	  elt = discover_homogeneous_aggregate (cif->abi, *ptr, &elnum);
 #if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
           if (elt == FFI_TYPE_LONGDOUBLE &&
               (cif->abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
@@ -287,8 +454,12 @@ homogeneous:
 #endif
 	  if (elt)
 	    {
+	      /* Elements that find no FPR are passed in GPRs while the
+		 aggregate's doublewords fit in the eight GPRs (two floats
+		 per doubleword), and only beyond that in memory.  */
 	      fparg_count += elnum;
-	      if (fparg_count > NUM_FPR_ARG_REGISTERS64)
+	      if (fparg_count > NUM_FPR_ARG_REGISTERS64
+		  && intarg_count > NUM_GPR_ARG_REGISTERS64)
 		flags |= FLAG_ARG_NEEDS_PSAVE;
 	    }
 	  else
@@ -314,6 +485,69 @@ homogeneous:
 	  if (intarg_count > NUM_GPR_ARG_REGISTERS64)
 	    flags |= FLAG_ARG_NEEDS_PSAVE;
 	  break;
+
+#ifdef FFI_TARGET_HAS_COMPLEX_TYPE
+	case FFI_TYPE_COMPLEX:
+	  /* Each half of a _Complex argument is passed independently: an FP
+	     half in its own FPR (and its own GPR shadow slot); an integer
+	     half in its own GPR slot.  This matches GCC's split_complex_arg
+	     under ELFv2, and is what differentiates _Complex from a
+	     same-sized struct{T;T;} which uses fewer GPR shadow slots.  */
+	  elt = (*ptr)->elements[0]->type;
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	  /* A 64-bit long double is passed exactly like a double.  */
+	  if (elt == FFI_TYPE_LONGDOUBLE
+	      && (cif->abi & FFI_LINUX_LONG_DOUBLE_128) == 0)
+	    elt = FFI_TYPE_DOUBLE;
+#endif
+	  switch (elt)
+	    {
+	    case FFI_TYPE_FLOAT:
+	    case FFI_TYPE_DOUBLE:
+	      fparg_count += 2;
+	      intarg_count += 2;
+	      if (fparg_count > NUM_FPR_ARG_REGISTERS64
+		  && intarg_count > NUM_GPR_ARG_REGISTERS64)
+		flags |= FLAG_ARG_NEEDS_PSAVE;
+	      break;
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	    case FFI_TYPE_LONGDOUBLE:
+	      if ((cif->abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
+		{
+		  /* Two IEEE-128 halves: each occupies a vector register plus
+		     two GPR shadow doublewords, the pair 16-byte aligned.  */
+		  vecarg_count += 2;
+		  intarg_count = (intarg_count + 1) & ~0x1;
+		  intarg_count += 4;
+		  if (vecarg_count > NUM_VEC_ARG_REGISTERS64)
+		    flags |= FLAG_ARG_NEEDS_PSAVE;
+		  break;
+		}
+	      /* IBM-128: each half is a pair of FPRs, and each FPR half
+		 consumes a GPR shadow doubleword -- four of each in total.  */
+	      fparg_count += 4;
+	      intarg_count += 4;
+	      if (fparg_count > NUM_FPR_ARG_REGISTERS64
+		  && intarg_count > NUM_GPR_ARG_REGISTERS64)
+		flags |= FLAG_ARG_NEEDS_PSAVE;
+	      break;
+#endif
+	    case FFI_TYPE_INT:
+	    case FFI_TYPE_SINT8:  case FFI_TYPE_UINT8:
+	    case FFI_TYPE_SINT16: case FFI_TYPE_UINT16:
+	    case FFI_TYPE_SINT32: case FFI_TYPE_UINT32:
+	    case FFI_TYPE_SINT64: case FFI_TYPE_UINT64:
+	    case FFI_TYPE_POINTER:
+	      intarg_count += 2;
+	      if (intarg_count > NUM_GPR_ARG_REGISTERS64)
+		flags |= FLAG_ARG_NEEDS_PSAVE;
+	      break;
+	    default:
+	      return FFI_BAD_TYPEDEF;
+	    }
+	  break;
+#endif
+
 	default:
 	  FFI_ASSERT (0);
 	}
@@ -559,6 +793,9 @@ ffi_prep_args64 (extended_cif *ecif, unsigned long *const stack)
             }
 	  if ((ecif->cif->abi & FFI_LINUX_LONG_DOUBLE_128) != 0)
 	    {
+# if _CALL_ELF != 2
+	    do_ibm_longdouble:
+# endif
 	      double_tmp = (*p_argv.d)[0];
 	      if (fparg_count < NUM_FPR_ARG_REGISTERS64 && i < nfixedargs)
 		{
@@ -647,8 +884,146 @@ ffi_prep_args64 (extended_cif *ecif, unsigned long *const stack)
 	  FFI_ASSERT (flags & FLAG_FP_ARGUMENTS);
 	  break;
 
+#ifdef FFI_TARGET_HAS_COMPLEX_TYPE
+	case FFI_TYPE_COMPLEX:
+	  elt = (*ptr)->elements[0]->type;
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	  /* A 64-bit long double is passed exactly like a double.  */
+	  if (elt == FFI_TYPE_LONGDOUBLE
+	      && (ecif->cif->abi & FFI_LINUX_LONG_DOUBLE_128) == 0)
+	    elt = FFI_TYPE_DOUBLE;
+	  if (elt == FFI_TYPE_LONGDOUBLE
+	      && (ecif->cif->abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
+	    {
+	      /* IEEE-128 _Complex long double: each half goes in its own
+		 vector register (or the parameter save area), 16-byte
+		 aligned, consuming two GPR shadow doublewords.  */
+	      float128 *cval = (float128 *) *p_argv.v;
+	      unsigned int j;
+	      for (j = 0; j < 2; j++)
+		{
+		  next_arg.p = FFI_ALIGN (next_arg.p, 16);
+		  if (next_arg.ul == gpr_end.ul)
+		    next_arg.ul = rest.ul;
+		  if (vecarg_count < NUM_VEC_ARG_REGISTERS64 && i < nfixedargs)
+		    memcpy (vec_base.f128++, cval + j, sizeof (float128));
+		  else
+		    memcpy (next_arg.f128, cval + j, sizeof (float128));
+		  if (++next_arg.f128 == gpr_end.f128)
+		    next_arg.f128 = rest.f128;
+		  vecarg_count++;
+		}
+	      FFI_ASSERT (flags & FLAG_VEC_ARGUMENTS);
+	      break;
+	    }
+	  if (elt == FFI_TYPE_LONGDOUBLE)
+	    {
+	      /* IBM-128 _Complex long double: four doubles (real hi/lo,
+		 imag hi/lo) into consecutive FPRs, each with a GPR shadow
+		 doubleword.  */
+	      double *cval = (double *) *p_argv.v;
+	      unsigned int j;
+	      for (j = 0; j < 4; j++)
+		{
+		  double_tmp = cval[j];
+		  if (fparg_count < NUM_FPR_ARG_REGISTERS64 && i < nfixedargs)
+		    *fpr_base.d++ = double_tmp;
+		  else
+		    *next_arg.d = double_tmp;
+		  if (++next_arg.ul == gpr_end.ul)
+		    next_arg.ul = rest.ul;
+		  fparg_count++;
+		}
+	      FFI_ASSERT (flags & FLAG_FP_ARGUMENTS);
+	      break;
+	    }
+#endif
+	  if (elt == FFI_TYPE_FLOAT)
+	    {
+	      float *cval = (float *) *p_argv.v;
+	      unsigned int j;
+	      for (j = 0; j < 2; j++)
+		{
+		  double_tmp = cval[j];
+		  if (fparg_count < NUM_FPR_ARG_REGISTERS64 && i < nfixedargs)
+		    *fpr_base.d++ = double_tmp;
+		  else
+		    {
+# ifndef __LITTLE_ENDIAN__
+		      next_arg.f[1] = (float) double_tmp;
+# else
+		      next_arg.f[0] = (float) double_tmp;
+# endif
+		    }
+		  if (++next_arg.ul == gpr_end.ul)
+		    next_arg.ul = rest.ul;
+		  fparg_count++;
+		}
+	      FFI_ASSERT (flags & FLAG_FP_ARGUMENTS);
+	    }
+	  else if (elt == FFI_TYPE_DOUBLE)
+	    {
+	      double *cval = (double *) *p_argv.v;
+	      unsigned int j;
+	      for (j = 0; j < 2; j++)
+		{
+		  double_tmp = cval[j];
+		  if (fparg_count < NUM_FPR_ARG_REGISTERS64 && i < nfixedargs)
+		    *fpr_base.d++ = double_tmp;
+		  else
+		    *next_arg.d = double_tmp;
+		  if (++next_arg.ul == gpr_end.ul)
+		    next_arg.ul = rest.ul;
+		  fparg_count++;
+		}
+	      FFI_ASSERT (flags & FLAG_FP_ARGUMENTS);
+	    }
+	  else
+	    {
+	      /* Integer-typed _Complex: each half consumes one GPR slot,
+		 sign-/zero-extended to a doubleword.  */
+	      char *cval = (char *) *p_argv.v;
+	      size_t hsize = (*ptr)->elements[0]->size;
+	      unsigned int j;
+	      for (j = 0; j < 2; j++)
+		{
+		  char *half = cval + j * hsize;
+		  unsigned long gprvalue;
+		  switch (elt)
+		    {
+		    case FFI_TYPE_UINT8:
+		      gprvalue = *(unsigned char *) half; break;
+		    case FFI_TYPE_SINT8:
+		      gprvalue = (unsigned long) (long) *(signed char *) half;
+		      break;
+		    case FFI_TYPE_UINT16:
+		      gprvalue = *(unsigned short *) half; break;
+		    case FFI_TYPE_SINT16:
+		      gprvalue = (unsigned long) (long) *(signed short *) half;
+		      break;
+		    case FFI_TYPE_UINT32:
+		      gprvalue = *(unsigned int *) half; break;
+		    case FFI_TYPE_INT:
+		    case FFI_TYPE_SINT32:
+		      gprvalue = (unsigned long) (long) *(signed int *) half;
+		      break;
+		    case FFI_TYPE_SINT64:
+		    case FFI_TYPE_UINT64:
+		    case FFI_TYPE_POINTER:
+		    default:
+		      gprvalue = *(unsigned long *) half; break;
+		    }
+		  *next_arg.ul++ = gprvalue;
+		  if (next_arg.ul == gpr_end.ul)
+		    next_arg.ul = rest.ul;
+		}
+	    }
+	  break;
+#endif
+
 	case FFI_TYPE_STRUCT:
-	  if ((ecif->cif->abi & FFI_LINUX_STRUCT_ALIGN) != 0)
+	  elt = discover_homogeneous_aggregate (ecif->cif->abi, *ptr, &elnum);
+	  if (struct_align_applies (ecif->cif->abi, elt))
 	    {
 	      align = (*ptr)->alignment;
 	      if (align > 16)
@@ -660,7 +1035,6 @@ ffi_prep_args64 (extended_cif *ecif, unsigned long *const stack)
                     next_arg.ul = rest.ul;
                 }
 	    }
-	  elt = discover_homogeneous_aggregate (ecif->cif->abi, *ptr, &elnum);
 	  if (elt)
 	    {
 #if _CALL_ELF == 2
@@ -676,6 +1050,14 @@ ffi_prep_args64 (extended_cif *ecif, unsigned long *const stack)
               if (elt == FFI_TYPE_LONGDOUBLE &&
                   (ecif->cif->abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
                 {
+		  /* Quadword aligned like the scalar, whatever
+		     FFI_LINUX_STRUCT_ALIGN says: the 16-byte steps below
+		     only meet gpr_end from an aligned start, and from an
+		     odd doubleword they would run off the GPR image into
+		     the saved registers above it.  */
+		  next_arg.p = FFI_ALIGN (next_arg.p, 16);
+		  if (next_arg.ul == gpr_end.ul)
+		    next_arg.ul = rest.ul;
                   do
                     {
                       if (vecarg_count < NUM_VEC_ARG_REGISTERS64
@@ -726,6 +1108,10 @@ ffi_prep_args64 (extended_cif *ecif, unsigned long *const stack)
 #else
 	      if (elt == FFI_TYPE_FLOAT)
 		goto do_float;
+# if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	      else if (elt == FFI_TYPE_LONGDOUBLE && elnum == 2)
+		goto do_ibm_longdouble;
+# endif
 	      else
 		goto do_double;
 #endif
@@ -820,32 +1206,38 @@ ffi_prep_closure_loc_linux64 (ffi_closure *closure,
 			      void *user_data,
 			      void *codeloc)
 {
-#if _CALL_ELF == 2
-  unsigned int *tramp = (unsigned int *) &closure->tramp[0];
-
   if (cif->abi < FFI_LINUX || cif->abi >= FFI_LAST_ABI)
     return FFI_BAD_ABI;
 
-  tramp[0] = 0xe96c0018;	/* 0:	ld	11,2f-0b(12)	*/
-  tramp[1] = 0xe98c0010;	/*	ld	12,1f-0b(12)	*/
-  tramp[2] = 0x7d8903a6;	/*	mtctr	12		*/
-  tramp[3] = 0x4e800420;	/*	bctr			*/
+#ifdef FFI_EXEC_STATIC_TRAMP
+  if (ffi_tramp_is_present(closure))
+    {
+      /* Initialize the static trampoline's parameters. */
+      void (*dest)(void) = ffi_closure_LINUX64;
+      ffi_tramp_set_parms (closure->ftramp, dest, closure);
+    }
+  else
+#endif
+    {
+#if _CALL_ELF == 2
+      unsigned int *tramp = (unsigned int *) &closure->tramp[0];
+      tramp[0] = 0xe96c0018;	/* 0:	ld	11,2f-0b(12)	*/
+      tramp[1] = 0xe98c0010;	/*	ld	12,1f-0b(12)	*/
+      tramp[2] = 0x7d8903a6;	/*	mtctr	12		*/
+      tramp[3] = 0x4e800420;	/*	bctr			*/
 				/* 1:	.quad	function_addr	*/
 				/* 2:	.quad	context		*/
-  *(void **) &tramp[4] = (void *) ffi_closure_LINUX64;
-  *(void **) &tramp[6] = codeloc;
-  flush_icache ((char *) tramp, (char *) codeloc, 4 * 4);
+      *(void **) &tramp[4] = (void *) ffi_closure_LINUX64;
+      *(void **) &tramp[6] = codeloc;
+      flush_icache ((char *) tramp, (char *) codeloc, 4 * 4);
 #else
-  void **tramp = (void **) &closure->tramp[0];
-
-  if (cif->abi < FFI_LINUX || cif->abi >= FFI_LAST_ABI)
-    return FFI_BAD_ABI;
-
-  /* Copy function address and TOC from ffi_closure_LINUX64 OPD.  */
-  memcpy (&tramp[0], (void **) ffi_closure_LINUX64, sizeof (void *));
-  tramp[1] = codeloc;
-  memcpy (&tramp[2], (void **) ffi_closure_LINUX64 + 1, sizeof (void *));
+      /* Copy function address and TOC from ffi_closure_LINUX64 OPD.  */
+      void **tramp = (void **) &closure->tramp[0];
+      memcpy (&tramp[0], (void **) ffi_closure_LINUX64, sizeof (void *));
+      tramp[1] = codeloc;
+      memcpy (&tramp[2], (void **) ffi_closure_LINUX64 + 1, sizeof (void *));
 #endif
+    }
 
   closure->cif = cif;
   closure->fun = fun;
@@ -936,7 +1328,8 @@ ffi_closure_helper_LINUX64 (ffi_cif *cif,
 	  break;
 
 	case FFI_TYPE_STRUCT:
-	  if ((cif->abi & FFI_LINUX_STRUCT_ALIGN) != 0)
+	  elt = discover_homogeneous_aggregate (cif->abi, arg_types[i], &elnum);
+	  if (struct_align_applies (cif->abi, elt))
 	    {
 	      align = arg_types[i]->alignment;
 	      if (align > 16)
@@ -944,7 +1337,6 @@ ffi_closure_helper_LINUX64 (ffi_cif *cif,
 	      if (align > 1)
 		pst = (unsigned long *) FFI_ALIGN ((size_t) pst, align);
 	    }
-	  elt = discover_homogeneous_aggregate (cif->abi, arg_types[i], &elnum);
 	  if (elt)
 	    {
 #if _CALL_ELF == 2
@@ -965,6 +1357,9 @@ ffi_closure_helper_LINUX64 (ffi_cif *cif,
               if (elt == FFI_TYPE_LONGDOUBLE &&
                   (cif->abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
                 {
+		  /* Quadword aligned like the scalar, whatever
+		     FFI_LINUX_STRUCT_ALIGN says; see ffi_prep_args64.  */
+		  pst = (unsigned long *) FFI_ALIGN ((size_t) pst, 16);
                   if (pvec + elnum <= end_pvec)
                     to.v = pvec;
                   else
@@ -976,6 +1371,15 @@ ffi_closure_helper_LINUX64 (ffi_cif *cif,
 		to.v = pfr;
 	      else
 		to.v = pst;
+
+	      /* Those arrays are only doubleword aligned, but an aggregate
+		 of IBM long double needs 16: rebuild it in aligned memory
+		 instead, or the handler reads it from the wrong place.  */
+	      if (((size_t) to.v & (arg_types[i]->alignment - 1)) != 0)
+		to.v = (void *) FFI_ALIGN (alloca (arg_types[i]->size
+						   + arg_types[i]->alignment
+						   - 1),
+					   arg_types[i]->alignment);
 
 	      avalue[i] = to.v;
 	      from.ul = pst;
@@ -1031,6 +1435,10 @@ ffi_closure_helper_LINUX64 (ffi_cif *cif,
 #else
 	      if (elt == FFI_TYPE_FLOAT)
 		goto do_float;
+# if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	      else if (elt == FFI_TYPE_LONGDOUBLE && elnum == 2)
+		goto do_ibm_longdouble;
+# endif
 	      else
 		goto do_double;
 #endif
@@ -1064,6 +1472,9 @@ ffi_closure_helper_LINUX64 (ffi_cif *cif,
             }
           else if ((cif->abi & FFI_LINUX_LONG_DOUBLE_128) != 0)
 	    {
+# if _CALL_ELF != 2
+	    do_ibm_longdouble:
+# endif
 	      if (pfr + 1 < end_pfr && i + 1 < nfixedargs)
 		{
 		  avalue[i] = pfr;
@@ -1125,6 +1536,120 @@ ffi_closure_helper_LINUX64 (ffi_cif *cif,
 	  pst++;
 	  break;
 
+#ifdef FFI_TARGET_HAS_COMPLEX_TYPE
+	case FFI_TYPE_COMPLEX:
+	  /* Reassemble each _Complex argument from successive registers (or
+	     parameter-save slots when registers are exhausted) into a
+	     contiguous in-memory value for the closure.  */
+	  {
+	    unsigned int j;
+	    elt = arg_types[i]->elements[0]->type;
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	    /* A 64-bit long double arrives exactly like a double.  */
+	    if (elt == FFI_TYPE_LONGDOUBLE
+		&& (cif->abi & FFI_LINUX_LONG_DOUBLE_128) == 0)
+	      elt = FFI_TYPE_DOUBLE;
+	    if (elt == FFI_TYPE_LONGDOUBLE
+		&& (cif->abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
+	      {
+		/* IEEE-128: each half arrives in a vector register (or the
+		   16-byte-aligned parameter save area) with two GPR shadow
+		   doublewords.  */
+		float128 *cval = alloca (2 * sizeof (float128));
+		if (((unsigned long) pst & 0xF) != 0)
+		  ++pst;
+		for (j = 0; j < 2; j++)
+		  {
+		    if (pvec < end_pvec && i < nfixedargs)
+		      memcpy (&cval[j], pvec++, sizeof (float128));
+		    else
+		      memcpy (&cval[j], pst, sizeof (float128));
+		    pst += 2;
+		  }
+		avalue[i] = cval;
+		break;
+	      }
+	    if (elt == FFI_TYPE_LONGDOUBLE)
+	      {
+		/* IBM-128: four doubles, each in an FPR (or one GPR shadow
+		   doubleword) -- real hi/lo then imag hi/lo.  */
+		double *cval = alloca (4 * sizeof (double));
+		for (j = 0; j < 4; j++)
+		  {
+		    if (pfr < end_pfr && i < nfixedargs)
+		      {
+			cval[j] = pfr->d;
+			pfr++;
+		      }
+		    else
+		      cval[j] = *(double *) pst;
+		    pst++;
+		  }
+		avalue[i] = cval;
+		break;
+	      }
+#endif
+	    if (elt == FFI_TYPE_FLOAT)
+	      {
+		float *cval = alloca (2 * sizeof (float));
+		for (j = 0; j < 2; j++)
+		  {
+		    if (pfr < end_pfr && i < nfixedargs)
+		      {
+			cval[j] = (float) pfr->d;
+			pfr++;
+		      }
+		    else
+		      {
+#ifndef __LITTLE_ENDIAN__
+			cval[j] = ((float *) pst)[1];
+#else
+			cval[j] = ((float *) pst)[0];
+#endif
+		      }
+		    pst++;
+		  }
+		avalue[i] = cval;
+	      }
+	    else if (elt == FFI_TYPE_DOUBLE)
+	      {
+		double *cval = alloca (2 * sizeof (double));
+		for (j = 0; j < 2; j++)
+		  {
+		    if (pfr < end_pfr && i < nfixedargs)
+		      {
+			cval[j] = pfr->d;
+			pfr++;
+		      }
+		    else
+		      cval[j] = *(double *) pst;
+		    pst++;
+		  }
+		avalue[i] = cval;
+	      }
+	    else
+	      {
+		/* Integer-typed _Complex: each half lives in its own GPR
+		   slot, right-justified on BE, low-address on LE.  */
+		size_t hsize = arg_types[i]->elements[0]->size;
+		char *cval = alloca (2 * hsize);
+		for (j = 0; j < 2; j++)
+		  {
+		    char *src;
+#ifndef __LITTLE_ENDIAN__
+		    src = (char *) pst + (8 - hsize);
+#else
+		    src = (char *) pst;
+#endif
+		    memcpy (cval + j * hsize, src, hsize);
+		    pst++;
+		  }
+		avalue[i] = cval;
+	      }
+	  }
+	  break;
+#endif
+
 	default:
 	  FFI_ASSERT (0);
 	}
@@ -1135,19 +1660,147 @@ ffi_closure_helper_LINUX64 (ffi_cif *cif,
   (*fun) (cif, rvalue, avalue, user_data);
 
   /* Tell ffi_closure_LINUX64 how to perform return type promotions.  */
-  if ((cif->flags & FLAG_RETURNS_SMST) != 0)
+  switch (cif->rtype->type)
     {
-      if ((cif->flags & (FLAG_RETURNS_FP | FLAG_RETURNS_VEC)) == 0)
-	return FFI_V2_TYPE_SMALL_STRUCT + cif->rtype->size - 1;
-      else if ((cif->flags & FLAG_RETURNS_VEC) != 0)
-        return FFI_V2_TYPE_VECTOR_HOMOG;
-      else if ((cif->flags & FLAG_RETURNS_64BITS) != 0)
-	return FFI_V2_TYPE_DOUBLE_HOMOG;
-      else
-	return FFI_V2_TYPE_FLOAT_HOMOG;
+    case FFI_TYPE_VOID:
+      return PPC_LD_NONE;
+    case FFI_TYPE_FLOAT:
+      return PPC_LD_F32;
+    case FFI_TYPE_DOUBLE:
+      return PPC_LD_F64;
+#if FFI_TYPE_DOUBLE != FFI_TYPE_LONGDOUBLE
+    case FFI_TYPE_LONGDOUBLE:
+      if ((cif->flags & FLAG_RETURNS_VEC) != 0)
+	return PPC64_LD_VECTOR;
+      return PPC_LD_F128;
+#endif
+    case FFI_TYPE_UINT8:
+      return PPC_LD_U8;
+    case FFI_TYPE_SINT8:
+      return PPC_LD_S8;
+    case FFI_TYPE_UINT16:
+      return PPC_LD_U16;
+    case FFI_TYPE_SINT16:
+      return PPC_LD_S16;
+    case FFI_TYPE_UINT32:
+      return PPC_LD_U32;
+    case FFI_TYPE_INT:
+    case FFI_TYPE_SINT32:
+      return PPC_LD_S32;
+    case FFI_TYPE_POINTER:
+      return PPC_LD_PTR;
+    case FFI_TYPE_UINT64:
+    case FFI_TYPE_SINT64:
+      return PPC_LD_I64;
+#ifdef FFI_TARGET_HAS_COMPLEX_TYPE
+    case FFI_TYPE_COMPLEX:
+      {
+	int inner = cif->rtype->elements[0]->type;
+#if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+	if (inner == FFI_TYPE_LONGDOUBLE)
+	  {
+	    /* IEEE-128 _Complex long double returns in v2:v3; IBM-128 in
+	       f1:f2 (real) and f3:f4 (imag), i.e. as a double HFA.  */
+	    if ((cif->abi & FFI_LINUX_LONG_DOUBLE_IEEE128) != 0)
+	      return PPC64_LD_VECTOR_HOMOG;
+	    inner = FFI_TYPE_DOUBLE;
+	  }
+#endif
+	if (inner == FFI_TYPE_FLOAT)
+	  return PPC64_LD_FLOAT_HOMOG;
+	if (inner == FFI_TYPE_DOUBLE)
+	  return PPC64_LD_DOUBLE_HOMOG;
+	/* Integer-typed _Complex: the user wrote the natural packed
+	   complex layout into rvalue (real@0, imag@hsize).  Repack into
+	   two sign-/zero-extended doublewords so the closure assembly
+	   can do `ld r3, 0(rvalue); ld r4, 8(rvalue)` and the GCC caller
+	   recovers real in r3 and imag in r4.  The RETVAL stack area is
+	   large enough (64 or 128 bytes) to hold the 16-byte repack.  */
+	{
+	  char *rv = rvalue;
+	  unsigned long re, im;
+	  switch (inner)
+	    {
+	    case FFI_TYPE_UINT8:
+	      re = ((unsigned char *) rv)[0];
+	      im = ((unsigned char *) rv)[1];
+	      break;
+	    case FFI_TYPE_SINT8:
+	      re = (unsigned long) (long) ((signed char *) rv)[0];
+	      im = (unsigned long) (long) ((signed char *) rv)[1];
+	      break;
+	    case FFI_TYPE_UINT16:
+	      re = ((unsigned short *) rv)[0];
+	      im = ((unsigned short *) rv)[1];
+	      break;
+	    case FFI_TYPE_SINT16:
+	      re = (unsigned long) (long) ((signed short *) rv)[0];
+	      im = (unsigned long) (long) ((signed short *) rv)[1];
+	      break;
+	    case FFI_TYPE_UINT32:
+	      re = ((unsigned int *) rv)[0];
+	      im = ((unsigned int *) rv)[1];
+	      break;
+	    case FFI_TYPE_INT:
+	    case FFI_TYPE_SINT32:
+	      re = (unsigned long) (long) ((signed int *) rv)[0];
+	      im = (unsigned long) (long) ((signed int *) rv)[1];
+	      break;
+	    case FFI_TYPE_SINT64:
+	    case FFI_TYPE_UINT64:
+	    case FFI_TYPE_POINTER:
+	    default:
+	      re = ((unsigned long *) rv)[0];
+	      im = ((unsigned long *) rv)[1];
+	      break;
+	    }
+	  ((unsigned long *) rv)[0] = re;
+	  ((unsigned long *) rv)[1] = im;
+	  return PPC_LD_R3R4;
+	}
+      }
+#endif
+    case FFI_TYPE_STRUCT:
+      if ((cif->flags & FLAG_RETURNS_SMST) != 0)
+	{
+	  if ((cif->flags & (FLAG_RETURNS_FP | FLAG_RETURNS_VEC)) == 0)
+	    {
+	      /* A struct smaller than a dword is returned in the low bits
+		 of r3 right justified.  Larger structs are passed left
+		 justified in r3 and r4.  The return value area on the
+		 stack will have the structs as they are usually stored
+		 in memory. */
+	      switch (cif->rtype->size)
+		{
+		case 0:
+		  return PPC_LD_NONE;
+		case 1:
+		  return PPC64_LD_STRUCT_1;
+		case 2:
+		  return PPC64_LD_STRUCT_2;
+		case 3:
+		  return PPC64_LD_STRUCT_3;
+		case 4:
+		  return PPC64_LD_STRUCT_4;
+		case 5:
+		  return PPC64_LD_STRUCT_5;
+		case 6:
+		  return PPC64_LD_STRUCT_6;
+		case 7:
+		  return PPC64_LD_STRUCT_7;
+		case 8 ... 16:
+		  return PPC_LD_R3R4;
+		}
+	      break;
+	    }
+	  if ((cif->flags & FLAG_RETURNS_VEC) != 0)
+	    return PPC64_LD_VECTOR_HOMOG;
+	  if ((cif->flags & FLAG_RETURNS_64BITS) != 0)
+	    return PPC64_LD_DOUBLE_HOMOG;
+	  return PPC64_LD_FLOAT_HOMOG;
+        }
+      return PPC_LD_NONE;
     }
-  if ((cif->flags & FLAG_RETURNS_VEC) != 0)
-    return FFI_V2_TYPE_VECTOR;
-  return cif->rtype->type;
+  abort();
 }
 #endif

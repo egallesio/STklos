@@ -1,7 +1,7 @@
 ;;;;
 ;;;; test-number.stk	-- Test numbers
 ;;;;
-;;;; Copyright © 2005-2024 Erick Gallesio <eg@stklos.net>
+;;;; Copyright © 2005-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -25,6 +25,7 @@
 
 ;;;; Most of theses tests were stolen in Gauche Scheme distribution
 
+(require "test")
 
 (test-section "Numbers")
 
@@ -122,6 +123,27 @@
                      (string->number "#i#e5")
                      (string->number "#x#o13")
                      (string->number "#e#b#i00101")))
+
+(test "inexactness.1 on +inf.0" #t (inexact? #i+inf.0))
+(test "inexactness.1 on -inf.0" #t (inexact? #i-inf.0))
+(test "inexactness.1 on +nan.0" #t (inexact? #i+nan.0))
+(test "inexactness.1 on -nan.0" #t (inexact? #i-nan.0))
+
+(test/error "exactness on +inf.0" (read-from-string "#e+inf.0"))
+(test/error "exactness on -inf.0" (read-from-string "#e-inf.0"))
+(test/error "exactness on +nan.0" (read-from-string "#e+nan.0"))
+(test/error "exactness on -nan.0" (read-from-string "#e-nan.0"))
+
+
+(test "inexact infinity" -inf.0 #i-inf.0)
+(test "inexact nan" +nan.0 #i+nan.0)
+(test/compile-error "exact infinity" (read-from-string "#e-inf.0"))
+(test/compile-error "exact nan"  (read-from-string "#e+nan.0"))
+
+(test "signed #e number.1" 101/10 #e+10.1)
+(test "signed #e number.2" -101/10 #e-10.1)
+(test "signed #i number.1" #t (= (* #i12 -1) #i-12))
+(test "signed #i number.2" #t (= (* #i-12 -1) #i+12))
 
 ;;------------------------------------------------------------------
 (test-subsection "rational reader")
@@ -266,8 +288,12 @@
 
 (test "complex reader" '(1 1) (decompose-complex '1+i))
 (test "complex reader" '(1 1) (decompose-complex '1+1i))
+(test "complex reader" '(1 1) (decompose-complex '1+I))
+(test "complex reader" '(1 1) (decompose-complex '1+1I))
 (test "complex reader" '(1 -1) (decompose-complex '1-i))
 (test "complex reader" '(1 -1) (decompose-complex '1-1i))
+(test "complex reader" '(1 -1) (decompose-complex '1-I))
+(test "complex reader" '(1 -1) (decompose-complex '1-1I))
 (test "complex reader" '(1.0 1) (decompose-complex '1.0+1i))
 (test "complex reader" '(1.0 1.0) (decompose-complex '1.0+1.0i))
 (test "complex reader" '(1e-5 1) (decompose-complex '1e-5+1i))
@@ -388,6 +414,23 @@
              (negative? (real-part c))
              (positive? (imag-part c)))))
 
+;;
+;; CL complex-number notation
+;;
+(test "CL complex.1" 1+2i (read-from-string "#c(1 2)"))
+(test "CL complex.2" 1+2i (read-from-string "#C(1 2)"))
+(test "CL complex.3" -inf.0+inf.0i (read-from-string "#c(-inf.0 +inf.0)"))
+(test/error "CL complex.4" (read-from-string "#c"))
+(test/error "CL complex.4" (read-from-string "#c(1)"))
+(test/error "CL complex.4" (read-from-string "#c(1 . 2)"))
+(test/error "CL complex.4" (read-from-string "#c(1 2 3)"))
+(test/error "CL complex.4" (read-from-string "#c(+ 2)"))
+
+
+
+
+
+
 
 ;;------------------------------------------------------------------
 (test-subsection "integer writer syntax")
@@ -431,8 +474,8 @@
 (test-subsection "complex writer syntax")
 
 (test "complex printing"
-      '("+inf.0+inf.0i" "+nan.0+inf.0i" "+inf.0+inf.0i"
-       "-inf.0-inf.0i"  "+nan.0+nan.0i" "+nan.0+nan.0i"
+      '("+inf.0+inf.0i" "0+inf.0i" "+inf.0+inf.0i"
+       "-inf.0-inf.0i"  "0+nan.0i" "0+nan.0i"
        "1+1i"           "0+1i"          "1+0.0i"
        "1-0.0i"         "1+1/2i"        "2-1/3i")
       (map number->string
@@ -532,6 +575,11 @@
 (test "even?" #f (even? 0+1.0i))
 (test/error "even?" (even? "i am a number"))
 
+(test "odd?"  #f (odd?  +inf.0))
+(test "odd?"  #f (odd?  +inf.0))
+(test "even?" #f (even? -inf.0))
+(test "even?" #f (even? -inf.0))
+
 (test "zero?" #t (zero? 0))
 (test "zero?" #t (zero? 0.0))
 (test "zero?" #t (zero? (- 10 10.0)))
@@ -569,11 +617,92 @@
 (test "integer-length" 5001 (integer-length (expt 2 5000)))
 
 ;;==================================================================
+;; Comparisons
+;;
+
+;;------------------------------------------------------------------
+
+(test-subsection "comparisons")
+
+;; (< neg pos) and (< pos neg) are optimized. Test here.
+(test "fx <.1"  #t (< -10 +10))
+(test "fx <.2"  #t (< +10 +11))
+(test "fx <.3"  #f (< +11 +11))
+(test "fx <=.1" #t (<= -10 +10))
+(test "fx <=.2" #t (<= +10 +11))
+(test "fx <=.3" #t (<= +11 +11))
+
+(test "rat <.1"  #t (< -10/3 +10/3))
+(test "rat <.2"  #t (< +10/5 +11/5))
+(test "rat <.3"  #f (< +11/6 +11/6))
+(test "rat <=.1" #t (<= -10/7 +10/7))
+(test "rat <=.2" #t (<= +10/3 +11/3))
+(test "rat <=.3" #t (<= +11/5 +11/5))
+
+
+;; Non-exhaustive but interesting comparison sequence:
+(let ((As (list 2  10  -4 2/3 0.5  1.2 33.3 -20  -20 -33.3 -9.2
+                (expt 2 100)
+                (- (expt 5 60))))
+      (Bs (list 3 -10 3/2  33   4 -0.2    0  20  1.1  11.1  (expt 3 70)
+                -25
+                (expt 7 60))))
+  (let ((f (lambda (a b)
+             (if (< a b)
+                 (test "mix >"  #t (> b a))
+                 (test "mix <=" #t (<= b a))))))
+    (for-each f As Bs)
+    (for-each f (reverse As) Bs)
+    (for-each f (map abs As) Bs)
+    (for-each f (map exp As) Bs)
+    (for-each f (map - As) Bs)
+    (for-each f  As (map - Bs))
+    (for-each f  As (map abs Bs))
+    (for-each f  As (map exp Bs))
+    (for-each f  (reverse As) (map - Bs))
+    (for-each f  (reverse As) (map abs Bs))
+    (for-each f  (reverse As) (map exp Bs))))
+
+;; Bignum x fixnum comparisons are optimized. We test several cases here.
+(test "-fixnum < +bignum" #t (< -10 (expt 2 100)))
+(test "+fixnum < +bignum" #t (< +10 (expt 2 100)))
+(test "+fixnum > -bignum" #t (> +10 (- (expt 2 100))))
+(test "-fixnum > -bignum" #t (> -10 (- (expt 2 100))))
+
+(test "-bignum < +fixnum" #t (< (- (expt 2 100) +10)))
+(test "-bignum < -fixnum" #t (< (- (expt 2 100) -10)))
+(test "+bignum < +fixnum" #t (> (+ (expt 2 100) +10)))
+(test "+bignum < -fixnum" #t (> (+ (expt 2 100) -10)))
+
+;;  (< 1.0e16 10000000000000001) is interesting when double floats
+;;  take 64 bits.
+;;
+;;  * 1.0e16 = 10000000000000000  -- represents the integer exactly
+;;  * 10000000000000001 is NOT representable in IEEE format (at least not
+;;    with 64 bits).
+;;
+;;  So  if we just turn both into reals, the integer will be converted into
+;;  a SMALLER number, and the comparison will be incorrect (#f).
+;;  STklos was adapted to return the right answer, as most Schemes and
+;;  Common Lisp systems.
+;;
+;;  Remark: this is not a "bug". In C one would as well get the wrong value,
+;;  it's how IEEE floats behave... But we can do a bit better! :)
+(test "float/fixnum comparison" #t (< 1.0e16 10000000000000001))
+
+
+;;==================================================================
 ;; Arithmetics
 ;;
 
 ;;------------------------------------------------------------------
 (test-subsection "integer addition")
+
+(test/error "bad operand - unary addition" (+ "x"))
+(test/error "bad operand  addition (fast path).1" (+ 0 "x"))
+(test/error "bad operand  addition (fast path).2" (+ "x" 0))
+(test/error "bad operand  substraction (fast path)" (- "x" 0))
+
 
 (define x #xffffffff00000000ffffffff00000000)
 (define xx (- x))
@@ -610,6 +739,31 @@
 (test "minus zero.3"
       "0.0"
       (format "~a" (- 0.0 0.0)))
+
+(test "minus zero.4"
+      "-0.0"
+      (format "~a" (- 0 0.0 0.0)))
+
+(test "minus zero.4"
+      "0.0"
+      (format "~a" (- 0 0.0 -0.0)))
+
+(test "minus zero.5"
+      #f
+      (equal? 0.0 -0.0))
+
+(test "minus zero.6"
+      #t
+      (equal? -0.0 -0.0))
+
+
+;; Note: We have a special case: (- 0+0.0i 0.0) is "0.0+0.0i" and not
+;; "-0.0+0.0i"
+(test "minus zero in a complex"
+      "0.0+0.0i"
+      (format #f "~a" (- 0+0.0i 0.0)))
+
+
 
 ;;------------------------------------------------------------------
 (test-subsection "small immediate integer constants")
@@ -711,6 +865,12 @@
 ;;------------------------------------------------------------------
 (test-subsection "integer multiplication")
 
+(test/error "bad operand - unary multiplication" (* "x"))
+(test/error "bad operand  multiplication (fast path).1" (* 1 "x"))
+(test/error "bad operand  multiplication (fast path).2" (* "x" 1))
+(test/error "bad operand  division (fast path)" (/ "x" 1))
+
+
 (define (m-result x) (list x (- x) (- x) x))
 (define (m-tester x y)
   (list (* x y) (* (- x) y) (* x (- y)) (* (- x) (- y))))
@@ -764,6 +924,8 @@
 
 ;;------------------------------------------------------------------
 (test-subsection "division")
+
+(test/compile-error "0/0" (/ 0 0))
 
 (define (almost=? x y)
   (define (flonum=? x y)
@@ -894,6 +1056,10 @@
                             974849)
                   319489))
 
+(test/error "quotient w/inf.1" (quotient +inf.0 10))
+(test/error "quotient w/inf.2" (quotient 10 +inf.0))
+
+
 ;;------------------------------------------------------------------
 (test-subsection "remainder")
 
@@ -956,6 +1122,9 @@
       (r-tester 3735928559.0 27353))
 (test "inexact rem inexact -> inexact" (r-result 1113.0 #f)
       (r-tester 3735928559.0 27353.0))
+
+(test/error "remainder w/inf.1" (remainder +inf.0 10))
+(test/error "remainder w/inf.2" (remainder 10 +inf.0))
 
 ;;------------------------------------------------------------------
 (test-subsection "modulo")
@@ -1047,6 +1216,9 @@
 (test "mersenne prime? 48" #f (mersenne-prime? 48))
 (test "mersenne prime? 100" #f (mersenne-prime? 100))
 (test "mersenne prime? (* 61 19)" #f (mersenne-prime? (* 61 19)))
+
+(test/error "modulo w/inf.1" (modulo +inf.0 10))
+(test/error "modulo w/inf.2" (modulo 10 +inf.0))
 
 ;;------------------------------------------------------------------
 (test-subsection "gcd and lcm")
@@ -1173,6 +1345,26 @@
       (lcm 120472576                                                           ;; 2^10  7^6
            27007807709860849561033756885977919860590665716507399182910226432)) ;; 2^200 7^5
 
+;; LCM has specific cases for dealing with fixnum x bignum, etc combinations. We test them here.
+;; In these tests, the two arguments are NOT co-prime.
+(test "lcm fixnum - fixnum"
+      15075
+      (lcm 335 225))
+
+(test "lcm fixnum - bignum"
+      27007807709860849561033756885977919860590665716507399182910226432
+      (lcm 112 27007807709860849561033756885977919860590665716507399182910226432))
+
+(test "lcm bignum - fixnum"
+      27007807709860849561033756885977919860590665716507399182910226432
+      (lcm 27007807709860849561033756885977919860590665716507399182910226432 112))
+
+(test "lcm bignum - bignum"
+      1111697495201311694146384932628268836892157071482848741960642044767073653092326868857404204345873698388858147807954822437787402240
+      (lcm 9047615582803384602946308556802603153297873015029978726274925854720
+           245743750942357029345702347502347502349875023948750932487590234))
+
+
 ;; parameterize won't work for compiler:... parameters, since
 ;; the form is compiled before the parameter is changed, so we
 ;; need to manually set it, in isolated forms.
@@ -1185,6 +1377,8 @@
 (test/error "lcm" (lcm #\a  1))
 (test/error "lcm" (lcm "a"  1))
 (test/error "lcm" (lcm lcm  1))
+(test/error "lcm" (lcm 3.2))
+
 
 ;; Different argument order, just to be sure:
 (test/error "lcm" (lcm 1 1.2))
@@ -1212,6 +1406,9 @@
 (test/compile-error "lcm" (lcm 1 #\a))
 (test/compile-error "lcm" (lcm 1 "a"))
 (test/compile-error "lcm" (lcm 1 lcm))
+
+(test/error "gcd w/inf" (gcd 10 +inf.0 2))
+(test/error "lcm w/inf" (lcm 10 +inf.0 2))
 
 (compiler:inline-common-functions %%%___inline-common-functions)
 
@@ -1245,10 +1442,26 @@
                  (real-part (expt -2.0 1/2))))
          0.000001))
 
-(test "0^0" 1 (expt 0 0))          ;; exact exponent, exact 1
-(test "0^0" 1 (expt 0.0 0))        ;; exact exponent, exact 1
-(test "0^0" 1.0 (expt 0 0.0))      ;; inexact exponent, inexact 1.0
-(test "0^0" 1.0 (expt 0.0 0.0))    ;; inexact exponent, inexact 1.0
+(test "0^0.1" 1 (expt 0 0))          ;; exact exponent, exact 1
+(test "0^0.2" 1 (expt 0.0 0))        ;; exact exponent, exact 1
+(test "0^0/3" 1.0 (expt 0 0.0))      ;; inexact exponent, inexact 1.0
+(test "0^0.4" 1.0 (expt 0.0 0.0))    ;; inexact exponent, inexact 1.0
+
+(test "42^0.0" 1.0    (expt +42 +0.0))
+(test "-42x^0.0" 1.0  (expt -42 +0.0))
+(test "42x^-0.0" 1.0  (expt +42 -0.0))
+(test "-42x^-0.0" 1.0 (expt -42 -0.0))
+
+
+(test "0.0^4"   0.0 (expt  0.0 4))
+(test "-0.0^4"  0.0 (expt -0.0 4))
+(test "0.0^5"   0.0 (expt  0.0 5))
+(test "-0.0^5"   -0.0 (expt -0.0 5))
+
+(test "+0.0^3.2"  0.0    (expt +0.0 3.2))
+(test "-0.0^3.2"  0.0    (expt -0.0 3.2))
+(test "+0.0^-3.2" +inf.0 (expt +0.0 -3.2))
+(test "-0.0^-3.2" +inf.0 (expt -0.0 -3.2))
 
 (test "complex expt"
       #t
@@ -1260,7 +1473,111 @@
 (test/error "0^-a+bi" (expt 0   -2+1i))
 (test/error "0^-a+bi" (expt 0.0 -2+1i))
 
-(test "exact expt" 1/1606938044258990275541962092341162602522202993782792835301376 (expt (expt 2 100) -2))
+(test "exact expt" 1/1606938044258990275541962092341162602522202993782792835301376
+      (expt (expt 2 100) -2))
+
+(test "expt big exponent.1"
+      1
+      (expt 1 132897461238946918327469812213123215555532132133764))
+
+(test "expt big exponent.2"
+      1
+      (expt 1 132897461238946918327469812213123215555532132133763))
+
+(test "expt big exponent.3"
+      1
+      (expt -1 132897461238946918327469812213123215555532132133764))
+
+(test "expt big exponent.4"
+      -1
+      (expt -1 132897461238946918327469812213123215555532132133763))
+
+;; ----------
+
+(test "expt big exponent.5"
+      1.0
+      (expt 1.0 132897461238946918327469812213123215555532132133764))
+
+(test "expt big exponent.6"
+      1.0
+      (expt 1.0 132897461238946918327469812213123215555532132133763))
+
+(test "expt big exponent.7"
+      1.0
+      (expt -1.0 132897461238946918327469812213123215555532132133764))
+
+(test "expt big exponent.8"
+      -1.0
+      (expt -1.0 132897461238946918327469812213123215555532132133763))
+
+
+(test "expt big exponent small base.1"
+      0.0
+      (expt 0.99 (expt 2 100)))
+
+(test "expt big exponent small base.1.1"
+      0.0
+      (expt -0.99 (expt 2 100)))
+
+(test "expt big exponent small base.1.2"
+      -0.0
+      (expt -0.99 (1+ (expt 2 100))))
+
+(test "expt big exponent small base.1.3"
+      0.0
+      (expt -0.0 (expt 2 100)))
+
+(test "expt big exponent small base.1.4"
+      -0.0
+      (expt -0.0 (1+ (expt 2 100))))
+
+(test "expt big exponent small base.2"
+      0.0
+      (expt -0.99 (expt 2 100)))
+
+(test "expt big exponent small base.3"
+      0.0
+      (expt 0.1 (expt 2 100)))
+
+(test "expt big exponent small base.4"
+      0.0
+      (expt -0.1 (expt 2 100)))
+
+(test "expt big exponent small base.5"
+      +inf.0
+      (expt 2.5 (expt 2 100)))
+
+(test "expt big exponent small base.6"
+      +inf.0
+      (expt -2.5 (expt 2 100)))
+
+(test "expt big exponent small base.7"
+      -inf.0
+      (expt -2.5 (1+ (expt 2 100))))
+
+(test "expt big exponent small base.8"
+      +inf.0
+      (expt 2.5 (expt 2 100)))
+
+(test "expt big exponent small base.9"
+      -inf.0
+      (expt -inf.0 (1+ (expt 2 100))))
+
+(test "expt big exponent small base.10"
+      +inf.0
+      (expt +inf.0 (expt 2 100)))
+
+(let ((x  (square (- (expt 9 -10000) 1))))
+  (test "expt on a big rational.1 "
+        #t
+        (let ((res (expt (+ 1 x) 1/2)))   ;; SQRT
+          (and (not (nan? res))
+               (< 1.410 res 1.415))))
+  (test "expt on a big rational.2"
+        #t
+        (let ((res (expt (+ 1 x) 1/7)))
+          (and (not (nan? res))
+               (< 1.10 res 1.11)))))
 
 ;;------------------------------------------------------------------
 (test-subsection "sqrt")
@@ -1303,6 +1620,40 @@
         (and (zero? (real-part s))
              (< 0.999999 (imag-part s) 1.00001)
              (inexact? s))))
+
+(test "sqrt 0.0+0.0i"
+      0.0+0.0i
+      (sqrt 0.0+0.0i))
+
+(test "sqrt 0.0-0.0"
+      0.0-0.0i
+      (sqrt 0.0-0.0i))
+
+(test "sqrt -inf"
+      +inf.0i
+      (sqrt -inf.0))
+
+(test "sqrt +inf"
+      +inf.0
+      (sqrt +inf.0))
+
+;; For NaNs we do NOT check the sign of the result.
+(test "sqrt +nan"
+      #t
+      (nan? (sqrt +nan.0)))
+
+(test "sqrt -nan"
+      #t
+      (nan? (sqrt -nan.0)))
+
+(test "sqrt +x-inf.0i" +inf.0-inf.0i (sqrt 2.0-inf.0i))
+(test "sqrt +x+inf.0i" +inf.0+inf.0i (sqrt 2.0+inf.0i))
+(test "sqrt +inf.0-yi" +inf.0-0.0i   (sqrt +inf.0-2i))
+(test "sqrt +inf.0-yi" +inf.0+0.0i   (sqrt +inf.0+2i))
+(test "sqrt -x-inf.0i" +inf.0-inf.0i (sqrt -2.0-inf.0i))
+(test "sqrt -x+inf.0i" +inf.0+inf.0i (sqrt -2.0+inf.0i))
+(test "sqrt -inf.0-yi" +0.0-inf.0i   (sqrt -inf.0-2i))
+(test "sqrt -inf.0-yi" +0.0+inf.0i   (sqrt -inf.0+2i))
 
 ;;------------------------------------------------------------------
 (test-subsection "logical operations")
@@ -1561,6 +1912,8 @@
 (test "bit-or (-big | -big)" #x-103454301aacca9
       (bit-or #x-123456789abcdef #x-fedcba987654321fedcba987654321fedcba))
 
+(test/error "bit-shift w/inf" (bit-shift 2.0 -inf.0))
+
 ;;------------------------------------------------------------------
 (test-subsection "transcendental functions")
 
@@ -1637,6 +1990,15 @@
       (< 0.30102000
          (log 2 10)
          0.30103000))
+
+(test "log 1/1000 10"
+      -3
+      (log 1/1000 10))
+
+(test "log (expt (* 7 7) 20000) 7"
+      40000
+      (log (expt (* 7 7) 20000) 7))
+
 
 (test "log -64 4 re"
       3
@@ -1816,6 +2178,35 @@
 
 
 ;; sin, asin; cos, acos
+(test "asin +inf"
+      #t
+      (let ((x (asin +inf.0)))
+        (and (< 1.57079632670 (real-part x) 1.57079632680)
+             (negative? (imag-part x))
+             (infinite? (imag-part x)))))
+
+(test "asin -inf"
+      #t
+      (let ((x (asin -inf.0)))
+        (and (> -1.57079632670 (real-part x) -1.57079632680)
+             (positive? (imag-part x))
+             (infinite? (imag-part x)))))
+
+
+(test "acos +inf"
+      #t
+      (let ((x (acos +inf.0)))
+        (and (zero? (real-part x))
+             (positive? (imag-part x))
+             (infinite? (imag-part x)))))
+
+(test "acos -inf"
+      #t
+      (let ((x (acos -inf.0)))
+        (and (< 3.1415926535 (real-part x) 3.1415926536)
+             (negative? (imag-part x))
+             (infinite? (imag-part x)))))
+
 (test "sin-asin 1"
       1.0
       (sin (asin 1)))
@@ -1950,6 +2341,14 @@
          (tanh 2)
          0.9640275801000000))
 
+(test "tanh bignum"
+      1.0
+      (tanh (expt 10 1000)))
+
+(test "tanh inf"
+      1.0
+      (tanh +inf.0))
+
 
 (test "sinh asinh 2"
       #t
@@ -2030,6 +2429,30 @@
 ;;------------------------------------------------------------------
 (test-subsection "Complexes")
 
+(test "make-polar zero magnitude.1"
+      0
+      (make-polar 0 1.2))
+
+(test "make-polar zero magnitude.2"
+      0
+      (make-polar 0 +inf.0))
+
+(test "make-polar zero magnitude.3"
+      0
+      (make-polar 0 +nan.0))
+
+(test "make-polar zero angle.1"
+      2/3
+      (make-polar 2/3 0))
+
+(test "make-polar zero angle.2"
+      +inf.0
+      (make-polar +inf.0 0))
+
+(test "make-polar zero angle.3"
+      +nan.0
+      (make-polar +nan.0 0))
+
 (test "complex sum"
       7+3i
       (+ 2-3i 5+6i))
@@ -2090,6 +2513,16 @@
       +inf.0+3/2i
       (* 1/2 +inf.0+3i))
 
+(test "complex times real, exact 0 imag-part"
+      0+6.0i
+      (* 2.0 +3i))
+
+(test "real / complex, exact 0 imag-part"
+      0-2.0i
+      (/ 6.0 +3i))
+(test "complex / real, exact 0 imag-part"
+      0+2.0i
+      (/ +6i +3.0))
 
 (test "cosh +inf"
       #t
@@ -2380,7 +2813,7 @@
 
 (test "zeros & infinities.14" 0 (/ 0 2))
 (test "zeros & infinities.15" 0.0 (/ 0.0 2))
-(test "zeros & infinities.16" 0.0+0.0i (/ 0+0.0i 2))   ;; As Petite
+(test "zeros & infinities.16" 0+0.0i (/ 0+0.0i 2))
 
 (test "zeros & infinities.17" +nan.0 (/ +inf.0 -inf.0))
 (test "zeros & infinities.18" +nan.0 (/ -inf.0 -inf.0))
@@ -2390,13 +2823,19 @@
 (test "zeros & infinities.21" -inf.0 (/ -2 0.0))
 (test "zeros & infinities.21" +inf.0 (/ -2 -0.0))
 (test "zeros & infinities.23" 0 (/ 0 2+3i))
-(test "zeros & infinities.24" 0.0+0.0i (/ -0.0 2+3i))
-(test "zeros & infinities.25" 0.0+0.0i (/ 0+0.0i 2+3i))
+(test "zeros & infinities.24" -0.0+0.0i (/ -0.0 2+3i))
+(test "zeros & infinities.25" +0.0+0.0i (/ 0+0.0i 2+3i))
 
 
 ;;;
 ;;; Misc
 ;;;
+(test "case for Nan" +nan.0 +NaN.0)
+(test "case for Nan" +nan.0 -NAN.0)
+(test "case for infinity" +inf.0 +InF.0)
+(test "case for infinity" -inf.0 -INF.0)
+
+
 (test "weird number or symbol.1" #t (number? '3s2))
 (test "weird number or symbol.2" #f (number? '3s2x))
 (test "weird number or symbol.3" #t (number? '3#d2+5i))
@@ -2413,6 +2852,16 @@
 (test "nan and comp.8" #t (eqv? (%make-nan #f #f 42) (%make-nan #f #f 42)))
 (test "nan and comp.9" #f (= (%make-nan #f #f 42) (%make-nan #f #f 0)))
 (test "nan and comp.10" #f (eqv? (%make-nan #f #f 42) (%make-nan #f #f 0)))
+
+(test "nan and max.1" +nan.0 (max 1 2 3.0 4/5 +nan.0))
+(test "nan and max.2" +nan.0 (max +nan.0 1 2 3.0 4/5))
+(test "nan and min.1" +nan.0 (min 1 2 3.0 4/5 +nan.0))
+(test "nan and min.2" +nan.0 (min +nan.0 1 2 3.0 4/5))
+
+(test/error "max and non-real.1" (max 1.2+0.1i 200))
+(test/error "max and non-real.2" (max 10 1.2+0.1i 200))
+(test/error "min and non-real.1" (min 1.2+0.1i 200))
+(test/error "min and non-real.2" (min 10 1.2+0.1i 200))
 
 (test "abs complex"
       5
@@ -2451,5 +2900,288 @@
                (lambda () (display (expt 2 30000))))
            (lambda () (read)))
          (expt 2 30000)))
+
+(test "Number equality test.1"
+      #f
+      (= 4999999999999999727876154935214080.0 5000000000000000000000000000000000))
+
+(test "Number equality test.2"
+      #t
+      (= 4999999999999999727876154935214080.0 4999999999999999727876154935214080))
+
+(test "Number equality test.3"
+      #t
+      (< 4999999999999999727876154935214080.0 5000000000000000000000000000000000))
+
+(test "Number equality test.4"
+      #f
+      (> 4999999999999999727876154935214080.0 5000000000000000000000000000000000))
+
+(test "Number equality test.5"
+      #t
+      (= 1.0 1))
+
+(test "Number equality test.6"
+      #t
+      (= 2.0 2))
+
+(test "Number equality test.7"
+      #t
+      (= 2+2i 2.0+2.0i))
+
+(test "Number equality test.8"
+      #f
+      (= 4999999999999999727876154935214080.0+4999999999999999727876154935214080.0i
+         5000000000000000000000000000000000+5000000000000000000000000000000000i ))
+
+(test "Number equality test.9"
+      #f
+      (= 5000000000000000000000000000000000+4999999999999999727876154935214080.0i
+         5000000000000000000000000000000000+5000000000000000000000000000000000i ))
+
+(test "Number equality test.10"
+      #f
+       (= 4999999999999999727876154935214080.0+5000000000000000000000000000000000i
+          5000000000000000000000000000000000+5000000000000000000000000000000000i ))
+
+(test "Number equality test.11"
+      #t
+       (= 4999999999999999727876154935214080.0+5000000000000000000000000000000000i
+          4999999999999999727876154935214080+5000000000000000000000000000000000i ))
+
+(test "Number equality test.12"
+      #t
+       (= 5000000000000000000000000000000000+4999999999999999727876154935214080.0i
+          5000000000000000000000000000000000+4999999999999999727876154935214080i))
+
+(test "Number equality test.13"
+      #f
+      (= 1/3 #i1/3))
+
+(test "Number equality test.14"
+      #f
+      (= #i1/3 1/3))
+
+(test "Number equality test.15"
+      #f
+      (= (exact->inexact (inexact->exact 1/3)) 1/3))
+
+;; Tests added on 2024-08-02 for STk_add2, STk_mul2, STk_mul2, STk_div2 dont
+;; try to convert numbers before doing the operation (this permit to limit
+;; some number allocation
+;; NOTE: this is very basic and not sufficient
+
+(define (approx?  n1 n2)
+  (cond
+   ((and (real? n1) (real? n2))
+    (if (zero? n1)
+        (= n1 n2)
+        (< (abs (/ (- n1 n2) n1)) 1e-10)))
+    ((and (complex? n1) (complex? n2))
+     (and (approx? (real-part n1) (real-part n2))
+          (approx? (imag-part n1) (imag-part n2))))
+    (else (= n1 n2))))
+
+(test "Simple testing STk_add2.1" '6+4i
+      (+ 3+2i 3+2i) approx?)
+(test "Simple testing STk_add2.2" '4.23+2i
+      (+ 3+2i 1.23) approx?)
+(test "Simple testing STk_add2.3" '70/23+2i
+      (+ 3+2i 1/23) approx?)
+(test "Simple testing STk_add2.4" '1222222222222222222222222222222222222226+2i
+      (+ 3+2i 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_add2.5" '126+2i
+      (+ 3+2i 123) approx?)
+(test "Simple testing STk_add2.6" '4.23+2i
+      (+ 1.23 3+2i) approx?)
+(test "Simple testing STk_add2.7" '2.46
+      (+ 1.23 1.23) approx?)
+(test "Simple testing STk_add2.8" '1.27347826086957
+      (+ 1.23 1/23) approx?)
+(test "Simple testing STk_add2.9" '1.22222222222222e+39
+      (+ 1.23 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_add2.10" '124.23
+      (+ 1.23 123) approx?)
+(test "Simple testing STk_add2.11" '70/23+2i
+      (+ 1/23 3+2i) approx?)
+(test "Simple testing STk_add2.12" '1.27347826086957
+      (+ 1/23 1.23) approx?)
+(test "Simple testing STk_add2.13" '2/23
+      (+ 1/23 1/23) approx?)
+(test "Simple testing STk_add2.14" '28111111111111111111111111111111111111130/23
+      (+ 1/23 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_add2.15" '2830/23
+      (+ 1/23 123) approx?)
+(test "Simple testing STk_add2.16" '122222222222222222222222226+2i
+      (+ 122222222222222222222222223 3+2i) approx?)
+(test "Simple testing STk_add2.17" '1.22222222222222e+26
+      (+ 122222222222222222222222223 1.23) approx?)
+(test "Simple testing STk_add2.18" '2811111111111111111111111130/23
+      (+ 122222222222222222222222223 1/23) approx?)
+(test "Simple testing STk_add2.19" '1222222222222344444444444444444444444446
+      (+ 122222222222222222222222223 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_add2.20" '122222222222222222222222346
+      (+ 122222222222222222222222223 123) approx?)
+(test "Simple testing STk_add2.21" '126+2i
+      (+ 123 3+2i) approx?)
+(test "Simple testing STk_add2.22" '124.23
+      (+ 123 1.23) approx?)
+(test "Simple testing STk_add2.23" '2830/23
+      (+ 123 1/23) approx?)
+(test "Simple testing STk_add2.24" '1222222222222222222222222222222222222346
+      (+ 123 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_add2.25" '246
+      (+ 123 123) approx?)
+(test "Simple testing STk_sub2.1" '0
+      (- 3+2i 3+2i) approx?)
+(test "Simple testing STk_sub2.2" '1.77+2i
+      (- 3+2i 1.23) approx?)
+(test "Simple testing STk_sub2.3" '68/23+2i
+      (- 3+2i 1/23) approx?)
+(test "Simple testing STk_sub2.4" '-1222222222222222222222222222222222222220+2i
+      (- 3+2i 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_sub2.5" '-120+2i
+      (- 3+2i 123) approx?)
+(test "Simple testing STk_sub2.6" '-1.77-2i
+      (- 1.23 3+2i) approx?)
+(test "Simple testing STk_sub2.7" '0.0
+      (- 1.23 1.23) approx?)
+(test "Simple testing STk_sub2.8" '1.18652173913043
+      (- 1.23 1/23) approx?)
+(test "Simple testing STk_sub2.9" '-1.22222222222222e+39
+      (- 1.23 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_sub2.10" '-121.77
+      (- 1.23 123) approx?)
+(test "Simple testing STk_sub2.11" '-68/23-2i
+      (- 1/23 3+2i) approx?)
+(test "Simple testing STk_sub2.12" '-1.18652173913043
+      (- 1/23 1.23) approx?)
+(test "Simple testing STk_sub2.13" '0
+      (- 1/23 1/23) approx?)
+(test "Simple testing STk_sub2.14" '-28111111111111111111111111111111111111128/23
+      (- 1/23 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_sub2.15" '-2828/23
+      (- 1/23 123) approx?)
+(test "Simple testing STk_sub2.16" '122222222222222222222222220-2i
+      (- 122222222222222222222222223 3+2i) approx?)
+(test "Simple testing STk_sub2.17" '1.22222222222222e+26
+      (- 122222222222222222222222223 1.23) approx?)
+(test "Simple testing STk_sub2.18" '2811111111111111111111111128/23
+      (- 122222222222222222222222223 1/23) approx?)
+(test "Simple testing STk_sub2.19" '-1222222222222100000000000000000000000000
+      (- 122222222222222222222222223 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_sub2.20" '122222222222222222222222100
+      (- 122222222222222222222222223 123) approx?)
+(test "Simple testing STk_sub2.21" '120-2i
+      (- 123 3+2i) approx?)
+(test "Simple testing STk_sub2.22" '121.77
+      (- 123 1.23) approx?)
+(test "Simple testing STk_sub2.23" '2828/23
+      (- 123 1/23) approx?)
+(test "Simple testing STk_sub2.24" '-1222222222222222222222222222222222222100
+      (- 123 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_sub2.25" '0
+      (- 123 123) approx?)
+(test "Simple testing STk_div2.1" '1
+      (/ 3+2i 3+2i) approx?)
+(test "Simple testing STk_div2.2" '2.4390243902439+1.6260162601626i
+      (/ 3+2i 1.23) approx?)
+(test "Simple testing STk_div2.3" '69+46i
+      (/ 3+2i 1/23) approx?)
+(test "Simple testing STk_div2.4" '3/1222222222222222222222222222222222222223+2/1222222222222222222222222222222222222223i
+      (/ 3+2i 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_div2.5" '1/41+2/123i
+      (/ 3+2i 123) approx?)
+(test "Simple testing STk_div2.6" '0.283846153846154-0.189230769230769i
+      (/ 1.23 3+2i) approx?)
+(test "Simple testing STk_div2.7" '1.0
+      (/ 1.23 1.23) approx?)
+(test "Simple testing STk_div2.8" '28.29
+      (/ 1.23 1/23) approx?)
+(test "Simple testing STk_div2.9" '1.00636363636364e-39
+      (/ 1.23 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_div2.10" '0.01
+      (/ 1.23 123) approx?)
+(test "Simple testing STk_div2.11" '3/299-2/299i
+      (/ 1/23 3+2i) approx?)
+(test "Simple testing STk_div2.12" '0.0353481795687522
+      (/ 1/23 1.23) approx?)
+(test "Simple testing STk_div2.13" '1
+      (/ 1/23 1/23) approx?)
+(test "Simple testing STk_div2.14" '1/28111111111111111111111111111111111111129
+      (/ 1/23 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_div2.15" '1/2829
+      (/ 1/23 123) approx?)
+(test "Simple testing STk_div2.16" '366666666666666666666666669/13-244444444444444444444444446/13i
+      (/ 122222222222222222222222223 3+2i) approx?)
+(test "Simple testing STk_div2.17" '9.93676603432701e+25
+      (/ 122222222222222222222222223 1.23) approx?)
+(test "Simple testing STk_div2.18" '2811111111111111111111111129
+      (/ 122222222222222222222222223 1/23) approx?)
+(test "Simple testing STk_div2.19" '122222222222222222222222223/1222222222222222222222222222222222222223
+      (/ 122222222222222222222222223 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_div2.20" '40740740740740740740740741/41
+      (/ 122222222222222222222222223 123) approx?)
+(test "Simple testing STk_div2.21" '369/13-246/13i
+      (/ 123 3+2i) approx?)
+(test "Simple testing STk_div2.22" '100.0
+      (/ 123 1.23) approx?)
+(test "Simple testing STk_div2.23" '2829
+      (/ 123 1/23) approx?)
+(test "Simple testing STk_div2.24" '123/1222222222222222222222222222222222222223
+      (/ 123 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_div2.25" '1
+      (/ 123 123) approx?)
+(test "Simple testing STk_mul2.1" '5+12i
+      (* 3+2i 3+2i) approx?)
+(test "Simple testing STk_mul2.2" '3.69+2.46i
+      (* 3+2i 1.23) approx?)
+(test "Simple testing STk_mul2.3" '3/23+2/23i
+      (* 3+2i 1/23) approx?)
+(test "Simple testing STk_mul2.4" '3666666666666666666666666666666666666669+2444444444444444444444444444444444444446i
+      (* 3+2i 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_mul2.5" '369+246i
+      (* 3+2i 123) approx?)
+(test "Simple testing STk_mul2.6" '3.69+2.46i
+      (* 1.23 3+2i) approx?)
+(test "Simple testing STk_mul2.7" '1.5129
+      (* 1.23 1.23) approx?)
+(test "Simple testing STk_mul2.8" '0.0534782608695652
+      (* 1.23 1/23) approx?)
+(test "Simple testing STk_mul2.9" '1.50333333333333e+39
+      (* 1.23 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_mul2.10" '151.29
+      (* 1.23 123) approx?)
+(test "Simple testing STk_mul2.11" '3/23+2/23i
+      (* 1/23 3+2i) approx?)
+(test "Simple testing STk_mul2.12" '0.0534782608695652
+      (* 1/23 1.23) approx?)
+(test "Simple testing STk_mul2.13" '1/529
+      (* 1/23 1/23) approx?)
+(test "Simple testing STk_mul2.14" '1222222222222222222222222222222222222223/23
+      (* 1/23 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_mul2.15" '123/23
+      (* 1/23 123) approx?)
+(test "Simple testing STk_mul2.16" '366666666666666666666666669+244444444444444444444444446i
+      (* 122222222222222222222222223 3+2i) approx?)
+(test "Simple testing STk_mul2.17" '1.50333333333333e+26
+      (* 122222222222222222222222223 1.23) approx?)
+(test "Simple testing STk_mul2.18" '122222222222222222222222223/23
+      (* 122222222222222222222222223 1/23) approx?)
+(test "Simple testing STk_mul2.19" '149382716049382716049382717000000000000095061728395061728395061729
+      (* 122222222222222222222222223 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_mul2.20" '15033333333333333333333333429
+      (* 122222222222222222222222223 123) approx?)
+(test "Simple testing STk_mul2.21" '369+246i
+      (* 123 3+2i) approx?)
+(test "Simple testing STk_mul2.22" '151.29
+      (* 123 1.23) approx?)
+(test "Simple testing STk_mul2.23" '123/23
+      (* 123 1/23) approx?)
+(test "Simple testing STk_mul2.24" '150333333333333333333333333333333333333429
+      (* 123 1222222222222222222222222222222222222223) approx?)
+(test "Simple testing STk_mul2.25" '15129
+      (* 123 123) approx?)
+
 
 (test-section-end)

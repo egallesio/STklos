@@ -2,7 +2,7 @@
  *
  * n u m b e r . c      -- Numbers management
  *
- * Copyright © 1993-2024 Erick Gallesio <eg@stklos.net>
+ * Copyright © 1993-2026 Erick Gallesio <eg@stklos.net>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -24,12 +24,13 @@
  *    Creation date: 12-May-1993 10:34
  */
 
+#include "stklos.h"
 
 #include <math.h>
 #include <float.h>
 #include <ctype.h>
 #include <locale.h>
-#include "stklos.h"
+
 
 #undef sinc
 #if defined(__linux__) && defined(__alpha__)
@@ -44,6 +45,9 @@ static int real_precision = REAL_FORMAT_SIZE;
 static unsigned int log10_maxint;
 
 #define FINITE_REALP(n) isfinite(REAL_VAL(n))
+
+/* Rational 1/2 is used a number of times. */
+static SCM half;
 
 /* Complex i: will be used as a constant when computing some functions. */
 static SCM complex_i;
@@ -74,12 +78,20 @@ struct bignum_obj {
 
 /*==============================================================================*/
 
-//#define MY_PI           3.1415926535897932384626433832795029L  /* pi */
 #define MY_PI      3.1415926535897932384626433832795028841971693993751058209749445923078164062862090L
+
+/* The most positive and most negative flonums are (+/-) DBL_MAX, so we only
+   call the GMP function mpz_cmpabs_d once (no need to test for both
+   > +DBL_MAX and < -DBL_MAX) */
+#define BIGNUM_FITS_DOUBLE(_bn)  (mpz_cmpabs_d((_bn), +DBL_MAX) <= 0)
 
 #define BIGNUM_FITS_INTEGER(_bn) (mpz_cmp_si((_bn), INT_MIN_VAL) >= 0 &&        \
                                   mpz_cmp_si((_bn), INT_MAX_VAL) <= 0)
 #define LONG_FITS_INTEGER(_l)    (INT_MIN_VAL <= (_l) && (_l) <= INT_MAX_VAL)
+
+#define REAL_REPRESENTS_INT(x) (0 == (x -floor(x)))
+
+
 #define TYPEOF(n)                (INTP(n)? tc_integer: STYPE(n))
 
 #define IS_INFP(x)              (REALP(x) && isinf(REAL_VAL(x)))
@@ -89,26 +101,29 @@ struct bignum_obj {
 #define MINUS_NaN "-nan.0"
 #define PLUS_NaN  "+nan.0"
 
+/* Tests to see if x is 0.0 or -0.0 */
+#define REAL_ZEROP(x)     (fpclassify(REAL_VAL(x)) == FP_ZERO)
+#define IS_ZERO_ZEROP(x)  (REALP(x) && REAL_ZEROP(x))
+
 
 /* Special IEEE values */
 static double plus_inf, minus_inf;
 double STk_NaN;
 
 /**** forward declarations ****/
-static type_cell convert(SCM *px, SCM *py);
-
+static long do_compare(SCM x, SCM y);
 static int zerop(SCM n);
 static int negativep(SCM n);
 static int positivep(SCM n);
 static int isexactp(SCM z);
 static SCM gcd2(SCM n1, SCM n2);
 
-EXTERN_PRIMITIVE("make-rectangular", make_rectangular, subr2, (SCM r, SCM i));
 EXTERN_PRIMITIVE("real-part", real_part, subr1, (SCM z));
 EXTERN_PRIMITIVE("angle", angle, subr1, (SCM z));
 EXTERN_PRIMITIVE("sqrt", sqrt, subr1, (SCM z));
 EXTERN_PRIMITIVE("exact->inexact", ex2inex, subr1, (SCM z));
 EXTERN_PRIMITIVE("inexact->exact", inex2ex, subr1, (SCM z));
+EXTERN_PRIMITIVE("expt", expt, subr2, (SCM x, SCM y));
 
 
 #define add2 STk_add2
@@ -187,6 +202,21 @@ union binary64 {
 static const uint64_t sign_mask    = (uint64_t) 1 << 63;
 static const uint64_t quiet_mask   = (uint64_t) 1 << 51;
 static const uint64_t payload_mask = ((uint64_t) 1 << 50) - 1;
+
+
+/* Utilities: */
+
+static inline SCM invert(SCM x) {
+    return div2(MAKE_INT(1), x);
+}
+
+static inline SCM flip(SCM x) {
+    return mul2(MAKE_INT(-1UL), x);
+}
+
+
+
+
 
 static double make_nan(int neg, int quiet, unsigned long pay)
 {
@@ -394,9 +424,11 @@ static inline SCM make_complex(SCM r, SCM i)
   return (isexactp(i) && zerop(i)) ? r : Cmake_complex(r, i);
 }
 
-static inline SCM make_polar(SCM a, SCM m)
+static inline SCM make_polar(SCM m, SCM a)
 {
-  return make_complex(mul2(a, my_cos(m)), mul2(a, my_sin(m)));
+  if (m == MAKE_INT(0)) return MAKE_INT(0);
+  if (a == MAKE_INT(0)) return m;
+  return make_complex(mul2(m, my_cos(a)), mul2(m, my_sin(a)));
 }
 
 
@@ -416,7 +448,7 @@ static SCM make_rational(SCM n, SCM d)
   SCM gcd;
 
   if (zerop(d))
-    STk_error("cannot make rational with null denominator");
+    STk_error("division by 0");
 
   /* Always keep sign in the numerator */
   if (negativep(d)) {
@@ -484,7 +516,7 @@ static void print_complex(SCM n, SCM port, int mode)
         Then the + is not printed, and the -nan.0 is printed.                 */
   if ((!((REALP(imag) && signbit(REAL_VAL(imag))))) &&
       (zerop(imag) ||
-       (positivep(imag) && (!(REALP(imag) && isinf(REAL_VAL(imag)))))))
+       (positivep(imag) && (!IS_INFP(imag)))))
 
     STk_putc('+', port);
   STk_print(imag, port, mode);
@@ -551,12 +583,8 @@ static inline double bignum2double(mpz_t n)
 {
     /* If the result does not fit a double, we return (+/-)inf.0
        We don't use the result of mpz_get_d because it does not
-       guarantee that an inf will be returned in this case.
-
-       The most positive and most negative flonums are (+/-) DBL_MAX,
-       so we only call the GMP function mpz_cmpabs_d once (no need to
-       test for both > +DBL_MAX and < -DBL_MAX).                 */
-    if (mpz_cmpabs_d((n), +DBL_MAX) > 0)
+       guarantee that an inf will be returned in this case. */
+    if (!BIGNUM_FITS_DOUBLE(n))
         return (mpz_sgn(n)>0)
             ? plus_inf
             : minus_inf;
@@ -692,9 +720,8 @@ static SCM double2rational(double d)
   int_part = double2integer(i);
 
   if (!fraction) {
-    res = negative ? sub2(MAKE_INT(0), int_part) : int_part;
+    res = negative ? double2integer((- i)) : int_part;
   } else {
-
 #ifdef __MINI_GMP_H__
     /* BEGIN code for compiling WITH MINI GMP (*no* rationals!) */
     SCM num, den;
@@ -778,14 +805,25 @@ static double rational2double(SCM r)
 {
   SCM num = RATIONAL_NUM(r);
   SCM den = RATIONAL_DEN(r);
+  double d;
+  mpz_t x;
 
-  switch (convert(&num, &den)) {
-    case tc_integer: return ((double) INT_VAL(num)) / ((double) INT_VAL(den));
-    case tc_bignum:  return bigrational2double(BIGNUM_VAL(num), BIGNUM_VAL(den));
-    default:         STk_panic("bad rational ~S", r);
+  if (TYPEOF(num) == tc_integer && TYPEOF(den) == tc_integer) // both are fixnums
+    return ((double) INT_VAL(num)) / ((double) INT_VAL(den));
+
+  if (TYPEOF(num) == tc_bignum && TYPEOF(den) == tc_bignum)   // both are bignums
+    return bigrational2double(BIGNUM_VAL(num), BIGNUM_VAL(den));
+  if (TYPEOF(num) == tc_integer) {             // num is a fixnum, den is a bignum
+    mpz_init_set_si(x, INT_VAL(num));
+    d =  bigrational2double(x, BIGNUM_VAL(den));
+  } else {                                     // num is a bignum, den is a fixnum
+    mpz_init_set_si(x, INT_VAL(den));
+    d = bigrational2double(BIGNUM_VAL(num), x);
   }
-  return 0.0; /* never reached */
+  mpz_clear(x);
+  return d;
 }
+
 
 static inline SCM rational2real(SCM r)
 {
@@ -796,9 +834,12 @@ static inline SCM real2integer(SCM r)
 {
   double v = REAL_VAL(r);
 
-  if (floor(v) != v) {
+  /* For NaNs, the test floor(v) == v will return false.  But for infinities,
+     it returns true. And we can't do double2integer on an inf.
+  */
+  if ( (!REAL_REPRESENTS_INT(v)) || isinf(v)) {
     /* This is not an inexact integer (weak test) */
-    STk_error("bad number (~s) in an integer division", r);
+    STk_error("non-integer real number (~s) in an integer division", r);
   }
   return double2integer(v);
 }
@@ -810,8 +851,8 @@ void STk_double2Cstr(char *buffer, size_t bufflen, double n)
     strncat(buffer, ".0", bufflen);
   /* Treat special cases of +nan.0 and +inf.0 */
   if (isalpha(buffer[0])) {
-    if (strcmp(buffer, "inf.0") == 0) snprintf(buffer, bufflen, "+inf.0");
-    if (strcmp(buffer, "nan.0") == 0) snprintf(buffer, bufflen,  "+nan.0");
+    if (strcasecmp(buffer, "inf.0") == 0) snprintf(buffer, bufflen, "+inf.0");
+    if (strcasecmp(buffer, "nan.0") == 0) snprintf(buffer, bufflen,  "+nan.0");
   }
 }
 
@@ -886,71 +927,6 @@ static char *number2Cstr(SCM n, long base, char buffer[], size_t bufflen)
 
     default: return STk_void; /* never reached (for the gcc static analyzer)  */
   }
-}
-
-
-/*===== The general conversion routine ==== */
-
-static type_cell convert(SCM *px, SCM *py)
-{
-  SCM x = *px;
-  SCM y = *py;
-
-  if (TYPEOF(x)==TYPEOF(y)) return(TYPEOF(x)); /* avoid testing on current cases */
-  switch (TYPEOF(x)) {
-    case tc_complex:
-            switch (TYPEOF(y)) {
-              case tc_complex: /*already done */
-              case tc_real:
-              case tc_rational:
-              case tc_bignum:
-              case tc_integer:  *py = Cmake_complex(y, MAKE_INT(0)); break;
-              default:          error_bad_number(y);                 break;
-            }
-            break;
-    case tc_real:
-            switch (TYPEOF(y)) {
-              case tc_complex:  *px = Cmake_complex(x, MAKE_INT(0));    break;
-              case tc_real:     /* already done */                      break;
-              case tc_rational: *py = rational2real(y);                 break;
-              case tc_bignum:   *py = scheme_bignum2real(y);            break;
-              case tc_integer:  *py = double2real((double) INT_VAL(y)); break;
-              default:          error_bad_number(y);                    break;
-            }
-            break;
-    case tc_rational:
-            switch (TYPEOF(y)) {
-              case tc_complex:  *px = Cmake_complex(x, MAKE_INT(0));   break;
-              case tc_real:     *px = rational2real(x);                break;
-              case tc_rational: /* already done */                     break;
-              case tc_bignum:   /* no break */
-              case tc_integer:  *py = Cmake_rational(y , MAKE_INT(1)); break;
-              default:          error_bad_number(y);                   break;
-            }
-            break;
-    case tc_bignum:
-            switch (TYPEOF(y)) {
-              case tc_complex:  *px = Cmake_complex(x, MAKE_INT(0));    break;
-              case tc_real:     *px = scheme_bignum2real(x);            break;
-              case tc_rational: *px = Cmake_rational(x , MAKE_INT(1));  break;
-              case tc_bignum:   /* already done */                      break;
-              case tc_integer:  *py = long2scheme_bignum(INT_VAL(y));   break;
-              default:          error_bad_number(y);                    break;
-            }
-            break;
-    case tc_integer:
-            switch (TYPEOF(y)) {
-              case tc_complex:  *px = Cmake_complex(x, MAKE_INT(0));    break;
-              case tc_real:     *px = double2real((double) INT_VAL(x)); break;
-              case tc_rational: *px = Cmake_rational(x,  MAKE_INT(1));  break;
-              case tc_bignum:   *px = long2scheme_bignum(INT_VAL(x));   break;
-              case tc_integer:  /* already done */                      break;
-              default:          error_bad_number(y);                    break;
-            }
-            break;
-    default: error_bad_number(x);
-  }
-  return TYPEOF(*px);
 }
 
 
@@ -1081,65 +1057,149 @@ double STk_number2double(SCM n) /* returns NaN if not convertible */
  * Utilities
  *
  ******************************************************************************/
+static inline long double_diff(double d1, double d2)
+{
+  return (d1 == d2) ? 0 : ((d1 < d2)?  -1 : 1);
+}
+
+static inline long complex_diff(SCM r1, SCM i1, SCM r2, SCM i2)
+{
+  return do_compare(r1, r2) || do_compare(i1, i2);
+}
+
 
 static long do_compare(SCM x, SCM y)
 {
-  double d1=0, d2=0;
+  /* ASSERT: x and y are numbers and none is a NaN */
 
+  /* RATIONALS: when comparing a rational to integers, or to another rational,
+                instead of computing the difference, we compare
+                a/b compared to c/d  <-->  ad compared to bc
+                a   compared to c/d  <-->  ad compared to c
+                and so on. This is faster and conses less.
+                But we do NOT do this for reals and complexes, because it's a
+                more complicated situation.       */
+
+  /* REAL/FIXNUM comparisons:
+       (< 1.0e16 10000000000000001) is interesting when double floats
+       take 64 bits.
+
+       * 1.0e16 = 10000000000000000  -- represents the integer exactly
+       * 10000000000000001 is NOT representable in IEEE format (at least not
+       with 64 bits).
+
+       So  if we just turn both into reals, the integer will be converted into
+       a SMALLER number, and the comparison will be incorrect (#f).
+       STklos was adapted to return the right answer, as most Schemes and
+       Common Lisp systems.
+
+       If a real represents an integer exactly, AND it is being compared to a
+       fixnum, then convert the real to integer instead of the opposite!
+
+       Remark: this is not a "bug". In C one would as well get the wrong value,
+       it's how IEEE floats behave... But we can do a bit better! :)             */
+
+  /* Fast path when no math is necessary: */
+  if (!COMPLEXP(x) && !COMPLEXP(y)) {
+    if (positivep(x) && negativep(y)) return +1;
+  }
+
+ Top:
   switch (TYPEOF(x)) {
     case tc_real:
-            switch (TYPEOF(y)) {
-              case tc_complex:  goto general_diff;
-              case tc_real:     d1 = REAL_VAL(x); d2 = REAL_VAL(y);
-                                goto double_diff;
-              case tc_rational:
-              case tc_bignum:   goto general_diff;
-              case tc_integer:  d1 = REAL_VAL(x); d2 =  INT_VAL(y);
-                                goto double_diff;
-              default:          break;
-            }
-            break;
+      switch (TYPEOF(y)) {
+        case tc_real:     return double_diff(REAL_VAL(x), REAL_VAL(y));
+      case tc_integer:    return REAL_REPRESENTS_INT(REAL_VAL(x))
+                                 ? do_compare(inexact2exact(x), y)
+                                 : double_diff(REAL_VAL(x), INT_VAL(y));
+        case tc_complex:  return complex_diff(x, MAKE_INT(0),
+                                              COMPLEX_REAL(y),COMPLEX_IMAG(y));
+        default: break;
+      }
+      break;
     case tc_integer:
-            switch (TYPEOF(y)) {
-              case tc_complex:  goto general_diff;
-              case tc_real:     d1 = INT_VAL(x); d2 = REAL_VAL(y);
-                                goto double_diff;
-              case tc_rational:
-              case tc_bignum:   goto general_diff;
-              case tc_integer:  return (INT_VAL(x) - INT_VAL(y));
-              default:          break;
-            }
-            break;
-    case tc_complex:
-    case tc_rational:
+      switch (TYPEOF(y)) {
+        case tc_real:     return REAL_REPRESENTS_INT(REAL_VAL(y))
+                                 ? do_compare(x, inexact2exact(y))
+                                 : double_diff(INT_VAL(x), REAL_VAL(y));
+        case tc_integer:  return (INT_VAL(x) - INT_VAL(y));
+        case tc_rational: return do_compare(STk_mul2(x, RATIONAL_DEN(y)),
+                                            RATIONAL_NUM(y));
+          /* When comparing fixnums and bignums, the bignum is *always* larger
+             if it's positive, and *always* smaller if it's negative! */
+        case tc_bignum:   return (mpz_sgn(BIGNUM_VAL(y)) < 0) ? +1 : -1;
+        case tc_complex:  return complex_diff(x, MAKE_INT(0),
+                                              COMPLEX_REAL(y),COMPLEX_IMAG(y));
+        default: break;
+      }
+      break;
     case tc_bignum:
-            switch (TYPEOF(y)) {
-              case tc_complex:
-              case tc_real:
-              case tc_rational:
-              case tc_bignum:
-              case tc_integer:  goto general_diff;
-              default:          break;
-            }
-            break;
+      switch (TYPEOF(y)) {
+        case tc_rational: return do_compare(STk_mul2(x, RATIONAL_DEN(y)),
+                                            RATIONAL_NUM(y));
+        /* When comparing fixnums and bignums, the bignum is *always* larger
+           if it's positive, and *always* smaller if it's negative! */
+        case tc_integer: return (mpz_sgn(BIGNUM_VAL(x)) < 0) ? -1 : +1;
+        default: break;
+      }
+      break;
+    case tc_complex:
+      switch (TYPEOF(y)) {
+        case tc_complex:   return complex_diff(COMPLEX_REAL(x),COMPLEX_IMAG(x),
+                                               COMPLEX_REAL(y),COMPLEX_IMAG(y));
+        default:           return complex_diff(COMPLEX_REAL(x),COMPLEX_IMAG(x),
+                                               y, MAKE_INT(0));
+      }
+      break;
+    case tc_rational:
+      switch (TYPEOF(y)) {
+        case tc_integer:
+        case tc_bignum:   return do_compare(RATIONAL_NUM(x),
+                                            STk_mul2(y, RATIONAL_DEN(x)));
+        case tc_rational: return do_compare(STk_mul2(RATIONAL_NUM(x),
+                                                     RATIONAL_DEN(y)),
+                                            STk_mul2(RATIONAL_NUM(y),
+                                                     RATIONAL_DEN(x)));
+        default: break;
+      }
+      break;
     default:
-            break;
+      switch (TYPEOF(y)) {
+        case tc_complex:   return complex_diff(x, MAKE_INT(0),
+                                               COMPLEX_REAL(y),COMPLEX_IMAG(y));
+        default: break;
+      }
+      break;
   }
-  /* if we are here, it s that x and y cannot be compared */
-  STk_error("comparison between ~S and ~S impossible", x,  y);
-double_diff:
-  if (isnan(d1) && isnan(d2))
-    return 0;
-  return (d1 == d2) ? 0 : ((d1 < d2)?  -1 : 1);
-general_diff:
-  {
-    SCM d = sub2(x, y);
 
-    if (zerop(d)) return 0;
-    /* complex numbers cannot be compared => return always 1 */
-    return COMPLEXP(d) ? 1 : (negativep(d) ? -1: 1);
+  /* General case: compute x - y to decide the result.
+   *
+   * NOTE: If we're comparing exacts and inexacts, we should be careful not to
+   * consider them equal when they are rounded during conversion. For example,
+   *
+   *   (= 4999999999999999727876154935214080.0 5000000000000000000000000000000000)
+   *
+   * should be #f.  What we do is to see if the real number does represent that
+   * integer exactly. If it doesn't, we return false.
+  */
+  SCM diff = sub2(x, y);
+
+  if (zerop(diff)) {
+    if (REALP(x)) { /* y can only be a bignum or a rational (others done before) */
+      x = double2integer(REAL_VAL(x));
+      goto Top;
+    }
+    if (REALP(y)) { /* x can only be a bignum or a rational (others done before) */
+      y = double2integer(REAL_VAL(y));
+      goto Top;
+    }
+    /* Ok, x an y are equal => return zero: */
+    return 0;
   }
+  else
+    return negativep(diff) ? -1: 1;
 }
+
 
 
 static SCM int_quotient(SCM x, SCM y)
@@ -1303,6 +1363,22 @@ static SCM read_integer_or_real(char *str, long base, char exact_flag, char **en
   char *p, *p1, *p2, *p3, *p4;
   SCM res;
 
+  if ((*str == '-' || *str == '+') && isalpha(str[1])) {
+    SCM n = STk_false;
+    /* Treat special inf "+inf.0" -inf.0 , "+nan.0", "-nan.0"
+     * NOTE: R7RS says that -nan.0 is synonym to +nan.0 */
+    if      (strncasecmp(str, MINUS_INF,6)==0) n = double2real(minus_inf);
+    else if (strncasecmp(str, PLUS_INF,6)==0)  n = double2real(plus_inf);
+    else if (strncasecmp(str, MINUS_NaN,6)==0) n = double2real(STk_NaN);
+    else if (strncasecmp(str, PLUS_NaN,6)==0)  n = double2real(STk_NaN);
+
+    if (n != STk_false) { /* We actually read an inf or nan */
+      if (exact_flag == 'e') STk_error("value ~S cannot be exact", n);
+      *end = str + 6;
+      return n;
+    }
+  }
+
   /* if first char cannot start a number, return #f (not a number => symbol) */
   if (!digitp(*str, base) && *str != '-' && *str != '+' && *str != '.')
     return STk_false;
@@ -1415,7 +1491,13 @@ static SCM read_integer_or_real(char *str, long base, char exact_flag, char **en
           case 'd': case 'D': case 'l': case 'L': *p = 'e';
         }
       if (exact_flag == 'e') {
+        int sign = 1;
+
+        if (*str == '+' || *str == '-')
+          if (*str++ == '-') sign = -1;
+        /* compute_exact_real cannot deal with signed numbers. Skip sign here */
         res = compute_exact_real(str, p1, p2, p3, p4);
+        if (sign < 0) res = mul2(res, MAKE_INT(-1UL));
       } else {
         res = double2real(strtod(str, &p));
       }
@@ -1461,21 +1543,7 @@ static SCM Cstr2simple_number(char *str, char *exact, long *base, char **end)
 {
   int i, radix;
   char *p = str;
-  SCM num = STk_false;
-
-  if ((*str == '-' || *str == '+') && isalpha(str[1])) {
-    /* Treat special inf "+values.0" -inf.0 , "+nan.0", "-nan.0"
-     * NOTE: R7RS says that -nan.0 is synonym to +nan.0 */
-    if      (strncmp(str, MINUS_INF,6)==0) num = double2real(minus_inf);
-    else if (strncmp(str, PLUS_INF,6)==0)  num = double2real(plus_inf);
-    else if (strncmp(str, MINUS_NaN,6)==0) num = double2real(STk_NaN);
-    else if (strncmp(str, PLUS_NaN,6)==0)  num = double2real(STk_NaN);
-
-    if (num != STk_false) { /* Did we actually read an inf or nan? */
-      *end = str + 6;
-      return num;
-    }
-  }
+  SCM num;
 
   /* Should we read in a different basis or exactness? */
   radix = 0;
@@ -1512,8 +1580,8 @@ static SCM Cstr2simple_number(char *str, char *exact, long *base, char **end)
 /* Reads a number from str in the specified base. */
 SCM STk_Cstr2number(char *str, long base)
 {
-  if (strcmp(str, "+i")==0) return make_complex(MAKE_INT(0), MAKE_INT(+1UL));
-  if (strcmp(str, "-i")==0) return make_complex(MAKE_INT(0), MAKE_INT(-1UL));
+  if (strcasecmp(str, "+i")==0) return make_complex(MAKE_INT(0), MAKE_INT(+1UL));
+  if (strcasecmp(str, "-i")==0) return make_complex(MAKE_INT(0), MAKE_INT(-1UL));
   else {
     char *end, *end2 = "";
     char exact = ' ';
@@ -1533,15 +1601,16 @@ SCM STk_Cstr2number(char *str, long base)
       case '\0':
         return a;
       case 'i':
+      case 'I':
         if (*str == '+' || *str == '-')
           if (*(end+1) == '\0') return make_complex(MAKE_INT(0),a);
         break;
       case '+':
       case '-':
-        if (strcmp(end, "+i")==0) return make_complex(a,MAKE_INT(+1UL));
-        if (strcmp(end, "-i")==0) return make_complex(a,MAKE_INT(-1UL));
+        if (strcasecmp(end, "+i")==0) return make_complex(a,MAKE_INT(+1UL));
+        if (strcasecmp(end, "-i")==0) return make_complex(a,MAKE_INT(-1UL));
         b = Cstr2simple_number(end, &exact, &base, &end2);
-        if (*end2 == 'i' && *(end2+1) == '\0') return make_complex(a,b);
+        if ((*end2=='i' || *end2=='I') && *(end2+1)=='\0') return make_complex(a,b);
         break;
       case '@':
         /* end+1, because we want to skip the '@' sign: */
@@ -1603,9 +1672,9 @@ SCM STk_Cstr2number(char *str, long base)
  *
 doc>
  */
-DEFINE_PRIMITIVE("number?", numberp, subr1, (SCM x))
+DEFINE_PRIMITIVE("number?", numberp, subr1, (SCM obj))
 {
-  switch (TYPEOF (x)) {
+  switch (TYPEOF (obj)) {
     case tc_complex:
     case tc_real:
     case tc_rational:
@@ -1616,19 +1685,17 @@ DEFINE_PRIMITIVE("number?", numberp, subr1, (SCM x))
 }
 
 
-DEFINE_PRIMITIVE("complex?", complexp, subr1, (SCM x))
+DEFINE_PRIMITIVE("complex?", complexp, subr1, (SCM obj))
 {
-  return STk_numberp(x);
+  return STk_numberp(obj);
 }
 
 
-DEFINE_PRIMITIVE("real?", realp, subr1, (SCM x))
+DEFINE_PRIMITIVE("real?", realp, subr1, (SCM obj))
 {
-  switch (TYPEOF(x)) {
+  switch (TYPEOF(obj)) {
     case tc_complex:
-      // a+0i is real; a+0.0i is not
-      // return MAKE_BOOLEAN(STk_eq(COMPLEX_IMAG(x), MAKE_INT(0)) == STk_true);
-      // Useless: if it's a complex, IMAG_PART is not #e0
+      /* If obj is complex, IMAG_PART is not #e0, so obj is NOT real! */
       return STk_false;
     case tc_real:
     case tc_rational:
@@ -1639,10 +1706,10 @@ DEFINE_PRIMITIVE("real?", realp, subr1, (SCM x))
 }
 
 
-DEFINE_PRIMITIVE("rational?", rationalp, subr1, (SCM x))
+DEFINE_PRIMITIVE("rational?", rationalp, subr1, (SCM obj))
 {
-  switch (TYPEOF(x)) {
-    case tc_real:    return MAKE_BOOLEAN(FINITE_REALP(x));
+  switch (TYPEOF(obj)) {
+    case tc_real:    return MAKE_BOOLEAN(FINITE_REALP(obj));
     case tc_rational:
     case tc_bignum:
     case tc_integer: return STk_true;
@@ -1664,20 +1731,20 @@ DEFINE_PRIMITIVE("rational?", rationalp, subr1, (SCM x))
  * @end lisp
 doc>
 */
-DEFINE_PRIMITIVE("bignum?", bignump, subr1, (SCM x))
+DEFINE_PRIMITIVE("bignum?", bignump, subr1, (SCM obj))
 {
-  return MAKE_BOOLEAN(BIGNUMP(x));
+  return MAKE_BOOLEAN(BIGNUMP(obj));
 }
 
 
-DEFINE_PRIMITIVE("integer?", integerp, subr1, (SCM x))
+DEFINE_PRIMITIVE("integer?", integerp, subr1, (SCM obj))
 {
-  switch (TYPEOF(x)){
+  switch (TYPEOF(obj)){
     case tc_real:    {
-                       double val = REAL_VAL(x);
+                       double val = REAL_VAL(obj);
                        return ((val == minus_inf) || (val == plus_inf)) ?
                                  STk_false:
-                                 MAKE_BOOLEAN(floor(val) == val);
+                                 MAKE_BOOLEAN(REAL_REPRESENTS_INT(val));
                      }
     case tc_bignum:
     case tc_integer: return STk_true;
@@ -1743,18 +1810,18 @@ DEFINE_PRIMITIVE("inexact?", inexactp, subr1, (SCM z))
  * @end lisp
 doc>
  */
-DEFINE_PRIMITIVE("integer-length", integer_length, subr1, (SCM z))
+DEFINE_PRIMITIVE("integer-length", integer_length, subr1, (SCM n))
 {
-   switch (TYPEOF(z)) {
+   switch (TYPEOF(n)) {
     case tc_integer:{
-      long n = INT_VAL(z);
-      if (n == -1 || n == 0) return MAKE_INT(0);
-      if (n>0)  return MAKE_INT( (long) log2( (float) n) + 1 ); /* n >  0 */
-      return MAKE_INT( (long) log2( (float) labs(n+1) ) + 1 );  /* n < -1 */
+      long nn = INT_VAL(n);
+      if (nn == -1 || nn == 0) return MAKE_INT(0);
+      if (nn>0)  return MAKE_INT( (long) log2( (float) nn) + 1 ); /* n >  0 */
+      return MAKE_INT( (long) log2( (float) labs(nn+1) ) + 1 );  /* n < -1 */
     }
-    case tc_bignum:  return MAKE_INT(mpz_sizeinbase(BIGNUM_VAL(z),2));
+    case tc_bignum:  return MAKE_INT(mpz_sizeinbase(BIGNUM_VAL(n),2));
 
-    default: STk_error ("bad integer ~S", z);
+    default: STk_error ("bad integer ~S", n);
   }
   return STk_void; /* Never reached */
 }
@@ -1883,7 +1950,7 @@ static int zerop(SCM n)
 {
   switch (TYPEOF(n)) {
     case tc_integer:  return (INT_VAL(n) == 0);
-    case tc_real:     return (fpclassify(REAL_VAL(n)) == FP_ZERO);
+    case tc_real:     return REAL_ZEROP(n);
     case tc_bignum:   return (mpz_sgn(BIGNUM_VAL(n)) == 0);
     case tc_complex:  return zerop(COMPLEX_REAL(n)) && zerop(COMPLEX_IMAG(n));
     case tc_rational: return zerop(RATIONAL_NUM(n));
@@ -1946,33 +2013,33 @@ static int infinitep(SCM n)
   return FALSE; /* never reached */
 }
 
-DEFINE_PRIMITIVE("finite?", finitep, subr1, (SCM n))
+DEFINE_PRIMITIVE("finite?", finitep, subr1, (SCM z))
 {
-  return MAKE_BOOLEAN(finitep(n));
+  return MAKE_BOOLEAN(finitep(z));
 }
 
 
-DEFINE_PRIMITIVE("infinite?", infinitep, subr1, (SCM n))
+DEFINE_PRIMITIVE("infinite?", infinitep, subr1, (SCM z))
 {
-  return MAKE_BOOLEAN(infinitep(n));
+  return MAKE_BOOLEAN(infinitep(z));
 }
 
 
-DEFINE_PRIMITIVE("zero?", zerop, subr1, (SCM n))
+DEFINE_PRIMITIVE("zero?", zerop, subr1, (SCM z))
 {
-  return MAKE_BOOLEAN(zerop(n));
+  return MAKE_BOOLEAN(zerop(z));
 }
 
 
-DEFINE_PRIMITIVE("positive?", positivep, subr1, (SCM n))
+DEFINE_PRIMITIVE("positive?", positivep, subr1, (SCM x))
 {
-  return MAKE_BOOLEAN(positivep(n));
+  return MAKE_BOOLEAN(positivep(x));
 }
 
 
-DEFINE_PRIMITIVE("negative?", negativep, subr1, (SCM n))
+DEFINE_PRIMITIVE("negative?", negativep, subr1, (SCM x))
 {
-  return MAKE_BOOLEAN(negativep(n));
+  return MAKE_BOOLEAN(negativep(x));
 }
 
 
@@ -2035,25 +2102,24 @@ doc>
 DEFINE_PRIMITIVE("max", max, vsubr, (int argc, SCM *argv))
 {
   SCM res;
-  int exactp;
+  int exactp=1, first=1;
 
   if (argc == 0) error_at_least_1();
-  if (argc == 1) {
-    if (STk_realp(*argv) == STk_true) return *argv;
-    error_not_a_real_number(*argv);
-  }
 
-  exactp = isexactp(*argv);
-
-  for (res = *argv--; --argc; argv--) {
+  for (res = *argv; argc; argv--, argc--) {
     /* See that the argument is a correct number */
     if (STk_realp(*argv) == STk_false) error_not_a_real_number(*argv);
+
+    /* if this argument is a NaN, result is a NaN */
+    if (STk_isnan(*argv)) return *argv;
 
     /* determine if result should be exact or not */
     if (!isexactp(*argv)) exactp = 0;
 
-    /* compute max */
-    if (do_compare(res, *argv) < 0) res = *argv;
+    if (first)       /* this is the first argument: do nothing */
+      first = 0;
+    else             /* compute max */
+       if (do_compare(res, *argv) < 0) res = *argv;
   }
   return (!exactp && isexactp(res)) ? exact2inexact(res) : res;
 }
@@ -2062,25 +2128,24 @@ DEFINE_PRIMITIVE("max", max, vsubr, (int argc, SCM *argv))
 DEFINE_PRIMITIVE("min", min, vsubr, (int argc, SCM *argv))
 {
   SCM res;
-  int exactp;
+  int exactp=1, first=1;
 
   if (argc == 0) error_at_least_1();
-  if (argc == 1) {
-    if (STk_realp(*argv) == STk_true) return *argv;
-    error_not_a_real_number(*argv);
-  }
 
-  exactp = isexactp(*argv);
-
-  for (res = *argv--; --argc; argv--) {
+  for (res = *argv; argc; argv--, argc--) {
     /* See that the argument is a correct number */
     if (STk_realp(*argv) == STk_false) error_not_a_real_number(*argv);
+
+    /* if this argument is a NaN, result is a NaN */
+    if (STk_isnan(*argv)) return *argv;
 
     /* determine if result should be exact or not */
     if (!isexactp(*argv)) exactp = 0;
 
-    /* compute max */
-    if (do_compare(res, *argv) > 0) res = *argv;
+    if (first)       /* this is the first argument: do nothing */
+      first = 0;
+    else             /* compute max */
+       if (do_compare(res, *argv) > 0) res = *argv;
   }
   return (!exactp && isexactp(res)) ? exact2inexact(res) : res;
 }
@@ -2115,61 +2180,134 @@ doc>
  */
 SCM STk_add2(SCM o1, SCM o2)
 {
-  switch (convert(&o1, &o2)) {
-    case tc_bignum:
-        {
-          mpz_t add;
+  if (o1 == MAKE_INT(0) && STk_numberp(o2) == STk_true) return o2;
+  if (o2 == MAKE_INT(0) && STk_numberp(o1) == STk_true) return o1;
 
-          mpz_init(add);
-          mpz_add(add, BIGNUM_VAL(o1), BIGNUM_VAL(o2));
+  switch (TYPEOF(o1)) {
+    // ========== o1 is a complex
+    case tc_complex: {
+      switch (TYPEOF(o2)) {
+        case tc_complex:
+          return make_complex(add2(COMPLEX_REAL(o1), COMPLEX_REAL(o2)),
+                              add2(COMPLEX_IMAG(o1), COMPLEX_IMAG(o2)));
+        case tc_real:     // fallthrough
+        case tc_rational: // fallthrough
+        case tc_bignum:   // fallthrough
+        case tc_integer:  return  make_complex(add2(COMPLEX_REAL(o1), o2),
+                                               COMPLEX_IMAG(o1));
+        default:          goto add_error;
+      }
+    }
 
-          o1 = bignum2number(add);
-          mpz_clear(add);
-          break;
-        }
-      case tc_integer:
-        {
-          long add =  (long) INT_VAL(o1) + INT_VAL(o2);
+    // ========== o1 is a real
+    case tc_real: {
+      double d2;
 
-          if (LONG_FITS_INTEGER(add))
-            o1 = MAKE_INT(add);
-          else
-            o1 = long2scheme_bignum(add);
-          break;
-        }
-      case tc_real:
-        {
-          o1 = double2real(REAL_VAL(o1) + REAL_VAL(o2));
-          break;
-        }
-      case tc_complex:
-        {
-          o1 = make_complex(add2(COMPLEX_REAL(o1), COMPLEX_REAL(o2)),
-                            add2(COMPLEX_IMAG(o1), COMPLEX_IMAG(o2)));
-          break;
-        }
-      case tc_rational:
-        {
-          SCM num1, num2, den;
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto add_x_and_bignum;
+        case tc_real:     d2 = REAL_VAL(o2);             break;
+        case tc_rational: d2 = rational2double(o2);      break;
+        case tc_bignum:   d2 = scheme_bignum2double(o2); break;
+        case tc_integer:  d2 = (double) INT_VAL(o2);     break;
+        default:          goto add_error;
+      }
+      return double2real(REAL_VAL(o1) + d2);
+    }
 
-          den  = mul2(RATIONAL_DEN(o1), RATIONAL_DEN(o2));
-          num1 = mul2(RATIONAL_NUM(o1), RATIONAL_DEN(o2));
-          num2 = mul2(RATIONAL_NUM(o2), RATIONAL_DEN(o1));
+    // ========== o1 is a rational
+    case tc_rational: {
+      SCM num1, num2, den;
 
-          o1 = make_rational(add2(num1, num2), den);
-          break;
-        }
-      default: error_cannot_operate("addition", o1, o2);
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto add_x_and_bignum;
+        case tc_real:     return double2real(rational2double(o1) + REAL_VAL(o2));
+        case tc_rational: den  = mul2(RATIONAL_DEN(o1), RATIONAL_DEN(o2));
+                          num1 = mul2(RATIONAL_NUM(o1), RATIONAL_DEN(o2));
+                          num2 = mul2(RATIONAL_NUM(o2), RATIONAL_DEN(o1));
+                          return make_rational(add2(num1, num2), den);
+        case tc_bignum:   // fallthrough
+        case tc_integer:  den  = RATIONAL_DEN(o1);
+                          num1 = RATIONAL_NUM(o1);
+                          num2 = mul2(o2, den);
+                          return make_rational(add2(num1, num2), den);
+        default:          goto add_error;
+      }
+    }
+
+    // ========== o1 is a bignum
+    case tc_bignum: {
+      mpz_t add, b2;
+      SCM tmp;
+
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto add_x_and_bignum;
+        case tc_real:     return double2real(scheme_bignum2double(o1) +REAL_VAL(o2));
+        case tc_rational: goto add_x_and_rational;
+        case tc_bignum:   memcpy(&b2, BIGNUM_VAL(o2), sizeof(mpz_t)); break;
+        case tc_integer:  mpz_init_set_si(b2, INT_VAL(o2)); break;
+        default:          goto add_error;
+      }
+
+      // if we are here: o1 is a Scheme bignumm and b2 is a GMP bignum
+      mpz_init(add);
+      mpz_add(add, BIGNUM_VAL(o1), b2);
+      tmp = bignum2number(add);
+      mpz_clear(add);
+      if (TYPEOF(o2) == tc_integer) // we initialze b2 here
+        mpz_clear(b2);
+      return tmp;
+    }
+
+    // ========== o1 is an a fixnum
+    case tc_integer: {
+      SCM tmp;
+
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto add_x_and_bignum;
+        case tc_real:     return double2real(INT_VAL(o1) + REAL_VAL(o2));
+        case tc_rational: goto add_x_and_rational;
+        case tc_bignum:   {
+                            mpz_t add, x;
+                            mpz_init(add);
+                            mpz_init_set_si(x, INT_VAL(o1));
+                            mpz_add(add, x, BIGNUM_VAL(o2));
+                            tmp = bignum2number(add);
+                            mpz_clear(add); mpz_clear(x);
+                            return tmp;
+                          }
+        case tc_integer:  {
+                            long add =  (long) INT_VAL(o1) + INT_VAL(o2);
+                            return (LONG_FITS_INTEGER(add)) ? MAKE_INT(add):
+                                        long2scheme_bignum(add);
+                           }
+        default:           goto add_error;
+      }
+    }
   }
-  return o1;
+
+ add_error:
+  error_cannot_operate("addition", o1, o2);
+
+ add_x_and_bignum:         // x can be a real, a rational, a bignum or a fixnum
+  return make_complex(add2(o1, COMPLEX_REAL(o2)), COMPLEX_IMAG(o2));
+
+ add_x_and_rational:    // x can be a tc_bignum or an tc_integer
+  return make_rational(add2(mul2(o1, RATIONAL_DEN(o2)), RATIONAL_NUM(o2)),
+                       RATIONAL_DEN(o2));
 }
+
 
 DEFINE_PRIMITIVE("+", plus, vsubr, (int argc, SCM *argv))
 {
   SCM res;
 
   if (argc == 0) return MAKE_INT(0);
-  if (argc == 1) return add2(MAKE_INT(0), *argv);
+  if (argc == 1) {
+    if (STk_numberp(*argv) == STk_true)
+      return *argv;
+    else
+      error_cannot_operate("addition",MAKE_INT(0),*argv);
+  }
 
   for (res = *argv--; --argc; argv--)
     res = add2(res, *argv);
@@ -2183,74 +2321,145 @@ DEFINE_PRIMITIVE("+", plus, vsubr, (int argc, SCM *argv))
  ***/
 SCM STk_mul2(SCM o1, SCM o2)
 {
-  switch (convert(&o1, &o2)) {
-    case tc_bignum:
-      mult_bignum:
-      {
-        mpz_t prod;
+  if (o1 == MAKE_INT(1) && STk_numberp(o2) == STk_true) return o2;
+  if (o2 == MAKE_INT(1) && STk_numberp(o1) == STk_true) return o1;
 
-        mpz_init(prod);
-        mpz_mul(prod, BIGNUM_VAL(o1), BIGNUM_VAL(o2));
+  switch (TYPEOF(o1)) {
 
-        o1 = bignum2number(prod);
-        mpz_clear(prod);
-        break;
+    // ========== o1 is a complex
+    case tc_complex: {
+      SCM r1 = COMPLEX_REAL(o1);
+      SCM i1 = COMPLEX_IMAG(o1);
+
+      switch (TYPEOF(o2)) {
+        case tc_complex:  {
+                            SCM r2 = COMPLEX_REAL(o2);
+                            SCM i2 = COMPLEX_IMAG(o2);
+                            return make_complex(sub2(mul2(r1,r2), mul2(i1, i2)),
+                                              add2(mul2(r1,i2), mul2(r2, i1)));
+                          }
+        case tc_real:     if (r1 == MAKE_INT(0))
+                             /* When we do (* +3i 2.0) we should get +6.0i.
+                                However, if we fall through and use
+                                mul2(r1,o2) we will have real part "0 times
+                                2.0" which does NOT result in 0, but in 0.0
+                                (inexactness contamination). */
+                             return make_complex(MAKE_INT(0), mul2(i1, o2));
+                          // fallthrough
+        case tc_rational: // fallthrough
+        case tc_bignum:   // fallthrough
+        case tc_integer:  return make_complex(mul2(r1, o2), mul2(i1, o2));
+      default:            goto mult_error;
       }
-    case tc_integer:
-      {
-        long int i1 = INT_VAL(o1);
-        long int i2 = INT_VAL(o2);
+    }
 
-        o1 = MAKE_INT(i1*i2);
-        if (i1 != 0 && (INT_VAL(o1) / i1) != i2) {
-          o1 = long2scheme_bignum(i1);
-          o2 = long2scheme_bignum(i2);
-          goto mult_bignum;
-        }
-        break;
+    // ========== o1 is a real
+    case tc_real: {
+      double d2;
+
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto mult_x_and_complex;
+        case tc_real:     d2 = REAL_VAL(o2);             break;
+        case tc_rational: d2 = rational2double(o2);      break;
+        case tc_bignum:   d2 = scheme_bignum2double(o2); break;
+        case tc_integer:  d2 = (double) INT_VAL(o2);     break;
+        default:          goto mult_error;
       }
-      case tc_real:
-        {
-          o1 = double2real(REAL_VAL(o1) * REAL_VAL(o2));
-          break;
-        }
-      case tc_complex:
-        {
-          SCM r1 = COMPLEX_REAL(o1);
-          SCM i1 = COMPLEX_IMAG(o1);
-          SCM r2 = COMPLEX_REAL(o2);
-          SCM i2 = COMPLEX_IMAG(o2);
+      return double2real(REAL_VAL(o1) * d2);
+    }
 
-          /* Take care to complex numbers with a real or imaginary part which
-           * is an infinite, when thy are multiplied by a non complex. In this
-           * case, normal computation of the result will multiply an infinity
-           * with zero, bringing a NaN in the result. In this case, we have
-           * made a useless conversion (but should be pretty rare).
-           */
-          if ((i1 == MAKE_INT(0)) && (IS_INFP(r2) || IS_INFP(i2))) {
-            // o1 was not a complex and o2 contains an infinite
-            o1 = make_complex(mul2(r1,COMPLEX_REAL(o2)),
-                              mul2(r1,COMPLEX_IMAG(o2)));
-          } else if ((i2 == MAKE_INT(0)) && (IS_INFP(r1) || IS_INFP(i1))) {
-            // o2 was not a complex and o1 contains an infinite
-            o1 = make_complex(mul2(r2, COMPLEX_REAL(o1)),
-                              mul2(r2,COMPLEX_IMAG(o1)));
-          } else {
-            // Normal case
-            o1 = make_complex(sub2(mul2(r1,r2), mul2(i1, i2)),
-                              add2(mul2(r1,i2), mul2(r2, i1)));
-          }
-          break;
-        }
-      case tc_rational:
-        {
-          o1 = make_rational(mul2(RATIONAL_NUM(o1), RATIONAL_NUM(o2)),
-                             mul2(RATIONAL_DEN(o1), RATIONAL_DEN(o2)));
-          break;
-        }
-      default: error_cannot_operate("multiplication", o1, o2);
+    // ========== o1 is a rational
+    case tc_rational: {
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto mult_x_and_complex;
+        case tc_real:     return double2real(rational2double(o1) * REAL_VAL(o2));
+        case tc_rational: return make_rational(mul2(RATIONAL_NUM(o1),
+                                                    RATIONAL_NUM(o2)),
+                                               mul2(RATIONAL_DEN(o1),
+                                                    RATIONAL_DEN(o2)));
+        case tc_bignum:  break;
+        case tc_integer: if (o2 == MAKE_INT(0)) return o2;
+                         break;
+        default:         goto mult_error;
+      }
+      return make_rational(mul2(RATIONAL_NUM(o1), o2), RATIONAL_DEN(o1));
+    }
+
+    // ========== o1 is a bignum
+    case tc_bignum: {
+      mpz_t mult, b2;
+      SCM tmp;
+
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto mult_x_and_complex;
+        case tc_real:     return double2real(scheme_bignum2double(o1) *REAL_VAL(o2));
+        case tc_rational: return make_rational(mul2(o1, RATIONAL_NUM(o2)),
+                                               RATIONAL_DEN(o2));
+        case tc_bignum:   memcpy(&b2, BIGNUM_VAL(o2), sizeof(mpz_t)); break;
+        case tc_integer:  if (o2 == MAKE_INT(0)) return o2;
+                          mpz_init_set_si(b2, INT_VAL(o2)); break;
+        default:          goto mult_error;
+      }
+
+      // if we are here: o1 is a Scheme bignumm and b2 is a GMP bignum
+      mpz_init(mult);
+      mpz_mul(mult, BIGNUM_VAL(o1), b2);
+      tmp = bignum2number(mult);
+      mpz_clear(mult);
+      if (TYPEOF(o2) == tc_integer) // we initialze b2 here
+        mpz_clear(b2);
+      return tmp;
+    }
+
+    // ========== o1 is an a fixnum
+    case tc_integer: {
+      mpz_t mult, b1;
+      SCM tmp;
+
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto mult_x_and_complex;
+        case tc_real:     return double2real(INT_VAL(o1) * REAL_VAL(o2));
+        case tc_rational: if (o1 == MAKE_INT(0)) return o1;
+                          return make_rational(mul2(o1, RATIONAL_NUM(o2)),
+                                               RATIONAL_DEN(o2));
+        case tc_bignum:   if (o1 == MAKE_INT(0)) return o1;
+                          else {
+                            mpz_init(mult);
+                            mpz_init_set_si(b1, INT_VAL(o1));
+                            mpz_mul(mult, b1, BIGNUM_VAL(o2));
+                            tmp = bignum2number(mult);
+                            mpz_clear(mult);
+                            mpz_clear(b1);
+                            return tmp;
+                          }
+        case tc_integer:  {
+                            long int i1 = INT_VAL(o1);
+                            long int i2 = INT_VAL(o2);
+
+                            tmp = MAKE_INT(i1*i2);
+                            if (i1 != 0 && (INT_VAL(tmp) / i1) != i2) {
+                              mpz_init(mult);
+                              mpz_init_set_si(b1, i1);
+                              mpz_mul_si(mult, b1, i2);
+                              tmp = bignum2number(mult);
+                              mpz_clear(mult);
+                              mpz_clear(b1);
+                            }
+                            return tmp;
+                          }
+        default:          goto mult_error;
+      }
+    }
   }
-  return o1;
+ mult_error:
+  error_cannot_operate("multiplication", o1, o2);
+
+ mult_x_and_complex:    // x here can be a real, a rational, a bignum or a fixnum
+  /*  When we do (* 2.0 +3i)  we should get +6.0i.
+      Avoid "inexactness contamination" as explained above when o1 is a complex */
+  return make_complex((COMPLEX_REAL(o2) == MAKE_INT(0)) ? MAKE_INT(0):
+                                                          mul2(o1,COMPLEX_REAL(o2)),
+                      mul2(o1,COMPLEX_IMAG(o2)));
 }
 
 DEFINE_PRIMITIVE("*", multiplication, vsubr, (int argc, SCM *argv))
@@ -2258,7 +2467,12 @@ DEFINE_PRIMITIVE("*", multiplication, vsubr, (int argc, SCM *argv))
   SCM res;
 
   if (argc == 0) return MAKE_INT(1);
-  if (argc == 1) return mul2(MAKE_INT(1), *argv);
+  if (argc == 1) {
+    if (STk_numberp(*argv) == STk_true)
+      return *argv;
+    else
+      error_cannot_operate("multiplication",MAKE_INT(1),*argv);
+  }
 
   for (res = *argv--; --argc; argv--)
     res = mul2(res, *argv);
@@ -2293,70 +2507,143 @@ doc>
  */
 SCM STk_sub2(SCM o1, SCM o2)
 {
-  /* Special case:
-     (- 0.0) is calculated as (- 0 0.0) in turn should result in -0.0. */
-  if (INTP(o1)  && INT_VAL(o1)==0 &&
-      REALP(o2) && fpclassify(REAL_VAL(o2)) == FP_ZERO)
-    return double2real(-REAL_VAL(o2));
+  if (o2 == MAKE_INT(0) && STk_numberp(o1) == STk_true) return o1;
 
-  switch (convert(&o1, &o2)) {
-    case tc_bignum:
-      {
-        mpz_t sub;
+  switch (TYPEOF(o1)) {
 
-        mpz_init(sub);
-        mpz_sub(sub, BIGNUM_VAL(o1), BIGNUM_VAL(o2));
-
-        o1 = bignum2number(sub),
-        mpz_clear(sub);
-        break;
+    // ========== o1 is a complex
+    case tc_complex: {
+      switch (TYPEOF(o2)) {
+        case tc_complex:
+          return make_complex(sub2(COMPLEX_REAL(o1), COMPLEX_REAL(o2)),
+                              sub2(COMPLEX_IMAG(o1), COMPLEX_IMAG(o2)));
+        case tc_real:     // fallthrough
+        case tc_rational: // fallthrough
+        case tc_bignum:   // fallthrough
+        case tc_integer:  return make_complex(sub2(COMPLEX_REAL(o1), o2),
+                          COMPLEX_IMAG(o1));
+                          break;
+        default:          goto sub_error;
       }
-    case tc_integer:
-      {
-        long sub = (long) INT_VAL(o1) - INT_VAL(o2);
-        if (LONG_FITS_INTEGER(sub))
-          o1 = MAKE_INT(sub);
-        else
-          o1 = long2scheme_bignum(sub);
-        break;
+    }
+
+    // ========== o1 is a real
+    case tc_real: {
+      double d2;
+
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto sub_x_and_complex;
+        case tc_real:     d2 = REAL_VAL(o2);             break;
+        case tc_rational: d2 = rational2double(o2);      break;
+        case tc_bignum:   d2 = scheme_bignum2double(o2); break;
+        case tc_integer:  d2 = (double) INT_VAL(o2);     break;
+        default:          goto sub_error;
       }
-      case tc_real:
-        {
-          o1 = double2real(REAL_VAL(o1) - REAL_VAL(o2));
-          break;
-        }
-      case tc_complex:
-        {
-          o1 = make_complex(sub2(COMPLEX_REAL(o1), COMPLEX_REAL(o2)),
-                            sub2(COMPLEX_IMAG(o1), COMPLEX_IMAG(o2)));
-          break;
-        }
-      case tc_rational:
-        {
-          SCM num1, num2, den;
+      return double2real(REAL_VAL(o1) - d2);
+    }
 
-          den  = mul2(RATIONAL_DEN(o1), RATIONAL_DEN(o2));
-          num1 = mul2(RATIONAL_NUM(o1), RATIONAL_DEN(o2));
-          num2 = mul2(RATIONAL_NUM(o2), RATIONAL_DEN(o1));
+    // ========== o1 is a rational
+    case tc_rational: {
+      SCM num1, num2, den;
 
-          o1 = make_rational(sub2(num1, num2), den);
-          break;
-        }
-      default: error_cannot_operate("subtraction", o1, o2);
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto sub_x_and_complex;
+        case tc_real:     return double2real(rational2double(o1) - REAL_VAL(o2));
+        case tc_rational: den  = mul2(RATIONAL_DEN(o1), RATIONAL_DEN(o2));
+                          num1 = mul2(RATIONAL_NUM(o1), RATIONAL_DEN(o2));
+                          num2 = mul2(RATIONAL_NUM(o2), RATIONAL_DEN(o1));
+                          return make_rational(sub2(num1, num2), den);
+        case tc_bignum:   // falsthrough
+        case tc_integer:  den  = RATIONAL_DEN(o1);
+                          num1 = RATIONAL_NUM(o1);
+                          num2 = mul2(o2, den);
+                          return make_rational(sub2(num1, num2), den);
+        default:          goto sub_error;
+      }
+    }
+
+    // ========== o1 is a bignum
+    case tc_bignum: {
+      mpz_t sub, b2;
+      SCM tmp;
+
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto sub_x_and_complex;
+        case tc_real:     return double2real(scheme_bignum2double(o1) -REAL_VAL(o2));
+        case tc_rational: goto sub_x_and_rational;
+        case tc_bignum:   memcpy(&b2, BIGNUM_VAL(o2), sizeof(mpz_t)); break;
+        case tc_integer:  mpz_init_set_si(b2, INT_VAL(o2)); break;
+        default:          goto sub_error;
+      }
+
+      // if we are here: o1 is a Scheme bignumm and b2 is a GMP bignum
+      mpz_init(sub);
+      mpz_sub(sub, BIGNUM_VAL(o1), b2);
+      tmp = bignum2number(sub);
+      mpz_clear(sub);
+      if (TYPEOF(o2) == tc_integer) // we initialze b2 here
+        mpz_clear(b2);
+      return tmp;
+    }
+
+    // ========== o1 is an a fixnum
+    case tc_integer: {
+      SCM tmp;
+
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto sub_x_and_complex;
+        case tc_real:     return double2real(INT_VAL(o1) - REAL_VAL(o2));
+        case tc_rational: goto sub_x_and_rational;
+        case tc_bignum:   {
+                            mpz_t sub, x;
+                            mpz_init(sub);
+                            mpz_init_set_si(x, INT_VAL(o1));
+                            mpz_sub(sub, x, BIGNUM_VAL(o2));
+                            tmp = bignum2number(sub);
+                            mpz_clear(sub); mpz_clear(x);
+                            return tmp;
+                          }
+        case tc_integer:  if (INT_VAL(o1) == 0 && INT_VAL(o2) != INT_MIN_VAL)
+                            return MAKE_INT(-INT_VAL(o2));
+                          else {
+                             long sub =  (long) INT_VAL(o1) - INT_VAL(o2);
+                             return (LONG_FITS_INTEGER(sub)) ?
+                               MAKE_INT(sub)                 :
+                               long2scheme_bignum(sub);
+                           }
+        default:           goto sub_error;
+      }
+    }
   }
-  return o1;
-}
 
+ sub_error:
+  error_cannot_operate("difference", o1, o2);
+
+ sub_x_and_complex: // x can be a real, a rational, a bignum or a fixnum
+  return make_complex(sub2(o1, COMPLEX_REAL(o2)),
+                      sub2(MAKE_INT(0), COMPLEX_IMAG(o2)));
+
+ sub_x_and_rational:   // int can be a tc_bignum or an tc_integer
+  return make_rational(sub2(mul2(o1, RATIONAL_DEN(o2)), RATIONAL_NUM(o2)),
+                       RATIONAL_DEN(o2));
+}
 
 DEFINE_PRIMITIVE("-", difference, vsubr, (int argc, SCM *argv))
 {
   SCM res;
 
   if (argc == 0) error_at_least_1();
-  if (argc == 1) return sub2(MAKE_INT(0), *argv);
+  if (argc == 1) {
+    /* Special case: (- 0.0) is -0.0 */
+    return IS_ZERO_ZEROP(*argv)? double2real(-REAL_VAL(*argv)):
+                                 sub2(MAKE_INT(0), *argv);
+  }
 
-  for (res = *argv-- ; --argc; argv--)
-    res = sub2(res, *argv);
+  for (res = *argv-- ; --argc; argv--) {
+    /* Special case again: if res is 0 and *argv is 0.0 -> res = -0.0 */
+    res = (res==MAKE_INT(0) && IS_ZERO_ZEROP(*argv)) ? double2real(-REAL_VAL(*argv)):
+                                                       sub2(res, *argv);
+  }
   return res;
 }
 
@@ -2366,56 +2653,105 @@ DEFINE_PRIMITIVE("-", difference, vsubr, (int argc, SCM *argv))
  ***/
 SCM STk_div2(SCM o1, SCM o2)
 {
-  switch (convert(&o1, &o2)) {
+  if (o2 == MAKE_INT(1) && STk_numberp(o1) == STk_true) return o1;
+
+  switch (TYPEOF(o1)) {
+
+    // ========== o1 is a complex
+    case tc_complex: {
+      SCM r1 = COMPLEX_REAL(o1);
+      SCM i1 = COMPLEX_IMAG(o1);
+
+      switch (TYPEOF(o2)) {
+        case tc_complex: {
+          SCM r2  = COMPLEX_REAL(o2);
+          SCM i2  = COMPLEX_IMAG(o2);
+          SCM tmp = add2(mul2(r2, r2), mul2(i2, i2));
+          return make_complex(div2(add2(mul2(r1, r2), mul2(i1, i2)), tmp),
+                              div2(sub2(mul2(i1, r2), mul2(r1, i2)), tmp));
+        }
+
+        case tc_real:     if (r1 == MAKE_INT(0))
+                            /*  When we do (/ +6i 2.0)  we should get -3.0i.
+                                Avoid "inexactness contamination" as explained
+                                above in multiplication */
+                            return make_complex(MAKE_INT(0), div2(i1, o2));
+                          // fallthrough
+        case tc_rational: // fallthrough
+        case tc_bignum:   // fallthrough
+        case tc_integer: return make_complex(div2(r1, o2),
+                                             div2(i1, o2));
+        default: goto div_error;
+      }
+    }
+
+    // ========== o1 is a real
+    case tc_real: {
+      double d2;
+
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto div_x_by_a_complex;
+        case tc_real:     d2 = REAL_VAL(o2);             break;
+        case tc_rational: d2 = rational2double(o2);      break;
+        case tc_bignum:   d2 = scheme_bignum2double(o2); break;
+        case tc_integer:  d2 = (double) INT_VAL(o2);     break;
+        default:          goto div_error;
+      }
+      return double2real(REAL_VAL(o1) / d2);
+    }
+
+    // ========== o1 is a rational
+    case tc_rational: {
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto div_x_by_a_complex;
+        case tc_real:     return double2real(rational2double(o1) / REAL_VAL(o2));
+        case tc_rational: return make_rational(mul2(RATIONAL_NUM(o1),
+                                                    RATIONAL_DEN(o2)),
+                                               mul2(RATIONAL_DEN(o1),
+                                                    RATIONAL_NUM(o2)));
+        case tc_bignum:  break;
+        case tc_integer: break;
+        default:         goto div_error;
+      }
+      return make_rational(RATIONAL_NUM(o1), mul2(RATIONAL_DEN(o1), o2));
+    }
+
+    // ========== o1 is a bignum or a fixnum
     case tc_bignum:
-    case tc_integer:
-      o1 = make_rational(o1, o2);
-      break;
-
-    case tc_real:
-      {
-        double r2 = REAL_VAL(o2);
-
-        if (r2 != 1.0)
-          o1 = double2real(REAL_VAL(o1) / r2);
-        break;
+    case tc_integer: {
+      switch (TYPEOF(o2)) {
+        case tc_complex:  goto div_x_by_a_complex;
+        case tc_real:     if (TYPEOF(o1) == tc_bignum)
+                            return double2real(bignum2double(BIGNUM_VAL(o1))
+                                                             / REAL_VAL(o2));
+                          else
+                            return double2real((double) INT_VAL(o1)
+                                               / REAL_VAL(o2));
+        case tc_rational: return make_rational(mul2(o1, RATIONAL_DEN(o2)),
+                                               RATIONAL_NUM(o2));
+        case tc_bignum:   break;
+        case tc_integer:  if (o1 == MAKE_INT(0) && o2 != MAKE_INT(0)) return o1;
+                          break;
+        default:          goto div_error;
       }
+      return make_rational(o1, o2);
+    }
 
-    case tc_rational:
-      o1 =  make_rational(mul2(RATIONAL_NUM(o1), RATIONAL_DEN(o2)),
-                          mul2(RATIONAL_DEN(o1), RATIONAL_NUM(o2)));
-      break;
-
-    case tc_complex:          /* See comment in STk_mul2 */
-      if (IS_INFP(COMPLEX_REAL(o2)) || IS_INFP(COMPLEX_IMAG(o2))) {
-        // o2 contains an infinite => result is 0.0+0.0i
-        // FIXME: in fact, result can also be -0.0+0.0i, 0.0-0i
-        // or -0.0-0.0i, but I don't know the rule
-        o1 = make_complex(double2real(0.0), double2real(0.0));
-      } else if ((COMPLEX_IMAG(o2) == MAKE_INT(0)) &&
-                 (IS_INFP(COMPLEX_REAL(o1)) || IS_INFP(COMPLEX_IMAG(o1)))) {
-        // o1 is a complex and o2 is not
-        SCM r2 = COMPLEX_REAL(o2);
-        o1 = make_complex(div2(COMPLEX_REAL(o1), r2),
-                          div2(COMPLEX_IMAG(o1), r2));
-      } else {
-        SCM tmp, new_r, new_i;
-
-        tmp   = add2(mul2(COMPLEX_REAL(o2), COMPLEX_REAL(o2)),
-                     mul2(COMPLEX_IMAG(o2), COMPLEX_IMAG(o2)));
-        new_r = div2(add2(mul2(COMPLEX_REAL(o1), COMPLEX_REAL(o2)),
-                          mul2(COMPLEX_IMAG(o1), COMPLEX_IMAG(o2))),
-                     tmp);
-        new_i = div2(sub2(mul2(COMPLEX_IMAG(o1), COMPLEX_REAL(o2)),
-                          mul2(COMPLEX_REAL(o1), COMPLEX_IMAG(o2))),
-                     tmp);
-        o1 = make_complex(new_r, new_i);
-      }
-      break;
-
-    default: error_cannot_operate("division", o1, o2);
+    default: goto div_error;
   }
-  return o1;
+
+ div_error:
+  error_cannot_operate("division", o1, o2);
+
+ div_x_by_a_complex: {
+  SCM a   = COMPLEX_REAL(o2);
+  SCM b   = COMPLEX_IMAG(o2);
+  SCM tmp = add2(mul2(a, a), mul2(b, b));
+  /* When we do (/ 6.0 +2i) we should get -3.0i.
+     Avoid "inexactness contamination" as explained above, in multiplication */
+  return make_complex((a == MAKE_INT(0)) ? MAKE_INT(0): div2(mul2(a, o1), tmp),
+                      sub2(MAKE_INT(0), div2(mul2(b, o1), tmp)));
+  }
 }
 
 DEFINE_PRIMITIVE("/", division, vsubr, (int argc, SCM *argv))
@@ -2448,30 +2784,63 @@ DEFINE_PRIMITIVE("/", division, vsubr, (int argc, SCM *argv))
  * _magnitude_ of its argument.
 doc>
  */
-DEFINE_PRIMITIVE("abs", abs, subr1, (SCM x))
+DEFINE_PRIMITIVE("abs", abs, subr1, (SCM z))
 {
-  switch (TYPEOF(x)) {
-    case tc_integer:  if (INT_VAL(x) == INT_MIN_VAL)
-                        return long2scheme_bignum(-INT_VAL(x));
-                      return (INT_VAL(x) < 0) ? MAKE_INT(-INT_VAL(x)) : x;
-    case tc_bignum:   if (mpz_sgn(BIGNUM_VAL(x)) < 0) {
+  switch (TYPEOF(z)) {
+    case tc_integer:  if (INT_VAL(z) == INT_MIN_VAL)
+                        return long2scheme_bignum(-INT_VAL(z));
+                      return (INT_VAL(z) < 0) ? MAKE_INT(-INT_VAL(z)) : z;
+    case tc_bignum:   if (mpz_sgn(BIGNUM_VAL(z)) < 0) {
                         mpz_t tmp;
-
                         mpz_init(tmp);
-                        mpz_neg(tmp, BIGNUM_VAL(x));
-                        x = bignum2scheme_bignum(tmp);
+                        mpz_neg(tmp, BIGNUM_VAL(z));
+                        z = bignum2scheme_bignum(tmp);
                         mpz_clear(tmp);
                       }
-                      return x;
-    case tc_real:     return (REAL_VAL(x) < 0.0) ? double2real(-REAL_VAL(x)) : x;
-    case tc_rational: return make_rational(absolute(RATIONAL_NUM(x)),
-                                           RATIONAL_DEN(x));
+                      return z;
+    case tc_real:     return (REAL_VAL(z) < 0.0) ? double2real(-REAL_VAL(z)) : z;
+    case tc_rational: return make_rational(absolute(RATIONAL_NUM(z)),
+                                           RATIONAL_DEN(z));
     case tc_complex:  {
-                        SCM r = COMPLEX_REAL(x);
-                        SCM i = COMPLEX_IMAG(x);
-                        return STk_sqrt(add2(mul2(r, r), mul2(i, i)));
+                        SCM r = COMPLEX_REAL(z);
+                        SCM i = COMPLEX_IMAG(z);
+                        int inexact = 0;
+                        /* Compute the sum of squares that would be
+                           inside the square root, but before
+                           answering check if it's infinite, because
+                           we could have an overflow: r and i could be
+                           large doubles, that won't fit a double
+                           after squaring and summing.
+                        */
+                        SCM x = add2(mul2(r, r), mul2(i, i));
+                        if (IS_INFP(x)) { /* got inf! */
+                            /* Now, if either r or i are real & inf,
+                               we're fine, the result should actually
+                               be infinite.
+
+                               If not, then we have an overflow, so we
+                               redo the computation changing doubles
+                               to bignums. */
+                            if (! ( (IS_INFP(r)) ||
+                                    (IS_INFP(i)))) {
+                              /* One of them could be a bignum or rational... */
+                              if (REALP(r)) {
+                                r = double2integer(REAL_VAL(r));
+                                inexact = 1;
+                              }
+                              if (REALP(i)) {
+                                i = double2integer(REAL_VAL(i));
+                                inexact = 1;
+                              }
+                              x = add2(mul2(r, r), mul2(i, i));
+                            }
+                        }
+                        x = STk_sqrt(x);
+                        if (inexact && isexactp(x))
+                          x = exact2inexact(x);
+                        return x;
                       }
-    default:          error_not_a_real_number(x);
+    default:          error_bad_number(z);
   }
   return STk_void;      /* never reached */
 }
@@ -2704,15 +3073,12 @@ static SCM gcd2_fixnum(SCM n1, SCM n2) /* special version for fixnums */
   long l1 = INT_VAL(n1);
   long l2 = INT_VAL(n2);
 
-  if (l1 < 0) l1 = -l1;
-  if (l2 < 0) l2 = -l2;
-
   while (l2) {
     long tmp = l1;
     l1 = l2;
     l2 = tmp % l2;
   }
-  return MAKE_INT(l1);
+  return MAKE_INT(l1 >= 0 ? l1 : -l1);
 }
 
 
@@ -2790,14 +3156,32 @@ DEFINE_PRIMITIVE("lcm", lcm, vsubr, (int argc, SCM *argv))
   SCM res, gcd;
 
   if (argc == 0) return MAKE_INT(1);
-  if (STk_numberp(*argv) == STk_false) error_bad_number(*argv);
+  if (STk_integerp(*argv) == STk_false) error_bad_number(*argv);
 
   for (res = *argv--; --argc; argv--) {
-    gcd = gcd2(res, *argv);
-    res = mul2(res,div2(*argv, gcd));
+    /* It's faster to use GMP functions when it makes sense to do so: */
+    if (BIGNUMP(res) && BIGNUMP(*argv)) {       /* BIGNUM - BIGNUM */
+      mpz_t *r = &BIGNUM_VAL(res);
+      mpz_lcm(*r, *r, BIGNUM_VAL(*argv));
+      res = bignum2number(*r);
+    } else if (BIGNUMP(res) && INTP(*argv)) {   /* BIGNUM - FIXNUM */
+      mpz_t *r = &BIGNUM_VAL(res);
+      mpz_lcm_ui(*r, *r, labs(INT_VAL(*argv)));
+      res = bignum2number(*r);
+    } else if (INTP(res) && BIGNUMP(*argv)) {   /* FIXNUM - BIGNUM */
+      mpz_t *r = &BIGNUM_VAL(*argv);
+      mpz_lcm_ui(*r, *r, labs(INT_VAL(res)));
+      res = bignum2number(*r);
+    } else {                                    /* FIXNUM - FIXNUM */
+      /* No bignums; revert to the simple LCM algorithm for fixnums: */
+      gcd = gcd2(res, *argv);
+      res = mul2(res,div2(*argv, gcd));
+    }
   }
   return absolute(res);
 }
+
+
 
 /*
 <doc  numerator denominator
@@ -2824,7 +3208,7 @@ DEFINE_PRIMITIVE("numerator", numerator, subr1, (SCM q))
     case tc_rational: return RATIONAL_NUM(q);
     case tc_bignum:
     case tc_integer:  return q;
-    default:          error_bad_number(q);
+    default:          error_not_a_real_number(q);
   }
   return STk_void; /* never reached */
 }
@@ -2836,7 +3220,7 @@ DEFINE_PRIMITIVE("denominator", denominator, subr1, (SCM q))
     case tc_rational: return RATIONAL_DEN(q);
     case tc_bignum:
     case tc_integer:  return MAKE_INT(1);
-    default:          error_bad_number(q);
+    default:          error_not_a_real_number(q);
   }
   return STk_void; /* never reached */
 }
@@ -3081,7 +3465,7 @@ static double my_bignum_rational_log(SCM z) {
        is a bignum. Then the other won't be, and we just
        take the log of it with my_log.                     */
   if (BIGNUMP(num))
-    if (BIGNUM_FITS_INTEGER(BIGNUM_VAL(num)))
+    if (BIGNUM_FITS_DOUBLE(BIGNUM_VAL(num)))
       log_num = log(scheme_bignum2double(num));
     else
       log_num = my_bignum_log(num);
@@ -3089,7 +3473,7 @@ static double my_bignum_rational_log(SCM z) {
     log_num = STk_number2double(my_log(num));
 
   if (BIGNUMP(den))
-    if (BIGNUM_FITS_INTEGER(BIGNUM_VAL(den)))
+    if (BIGNUM_FITS_DOUBLE(BIGNUM_VAL(den)))
       log_den = log(scheme_bignum2double(den));
     else
       log_den = my_bignum_log(den);
@@ -3111,7 +3495,7 @@ static SCM my_log(SCM z)
     case tc_integer:  if (z == MAKE_INT(0)) STk_error("value is not defined for 0");
                       if (z == MAKE_INT(1)) return MAKE_INT(0);
                       return double2real(log((double) INT_VAL(z)));
-    case tc_bignum:   if (BIGNUM_FITS_INTEGER(BIGNUM_VAL(z)))
+    case tc_bignum:   if (BIGNUM_FITS_DOUBLE(BIGNUM_VAL(z)))
                         return double2real(log(scheme_bignum2double(z)));
                       else
                         return double2real(my_bignum_log(z));
@@ -3191,9 +3575,7 @@ static SCM my_tan(SCM z)
                         SCM b = my_exp(make_complex(COMPLEX_IMAG(z),
                                                     sub2(MAKE_INT(0),
                                                          COMPLEX_REAL(z))));
-                        SCM c;
-
-                        c = div2(sub2(a, b), add2(a,b));
+                        SCM c = div2(sub2(a, b), add2(a,b));
                         return COMPLEXP(c) ?
                                   make_complex(COMPLEX_IMAG(c),
                                                sub2(MAKE_INT(0), COMPLEX_REAL(c))):
@@ -3217,9 +3599,14 @@ static SCM asin_complex(SCM z)
 
 static SCM asin_real(double d)
 {
+  if (isinf(d)) {
+    int s = signbit(d) ? -1 : +1;
+    return Cmake_complex(double2real(s * (MY_PI / 2.0L)), double2real(s * minus_inf));
+  }
   if (d < -1)
     return sub2(MAKE_INT(0), asin_real(-d));
   if (d > 1)
+    /* - i  log ( d i + SQRT(1 - d^2) )  */
     return mul2(Cmake_complex(MAKE_INT(0), MAKE_INT(-1UL)),
                 my_log(add2(mul2(Cmake_complex(MAKE_INT(0), MAKE_INT(1UL)),
                                  double2real(d)),
@@ -3253,15 +3640,25 @@ static SCM my_asin(SCM z)
 
 static inline SCM acos_complex(SCM z)
 {
-  return mul2(Cmake_complex(MAKE_INT(0), MAKE_INT(-1UL)),
-              my_log(add2(z,
-                          mul2(Cmake_complex(MAKE_INT(0), MAKE_INT(1UL)),
-                               STk_sqrt(sub2(MAKE_INT(1UL),
-                                             mul2(z, z)))))));
+  /* acos(z) = -i ln(z + SQRT(z^2-1)).
+     HOWEVER, we may end up with a negative imaginary part, due to the
+     way the computation is done, but it's enough to take the absolute
+     value of the imag part (it will be correct).   */
+  SCM res = mul2(Cmake_complex(MAKE_INT(0), MAKE_INT(-1UL)), /* -i */
+                 my_log(add2(z,
+                             STk_sqrt(add2(mul2(z, z), MAKE_INT(-1UL))))));
+  COMPLEX_IMAG(res) = absolute(COMPLEX_IMAG(res));
+  return res;
 }
 
 static SCM acos_real(double d)
 {
+  if (isinf(d)) {
+    if(signbit(d)) {
+      return Cmake_complex(double2real(MY_PI), double2real(minus_inf));
+    } else
+      return Cmake_complex(MAKE_INT(0), double2real(plus_inf));
+  }
   return (-1 <= d && d <= 1) ? double2real(acos(d)) : acos_complex(double2real(d));
 }
 
@@ -3399,19 +3796,19 @@ static SCM my_cosh(SCM z)
 
      3. cosh(z) = cos(i z),
         but it's always slow. (not used) */
-  case tc_real:     if (fpclassify(REAL_VAL(z)) == FP_ZERO) return MAKE_INT(1);
-                    return double2real(cosh(REAL_VAL(z)));
-  case tc_integer:  if (INT_VAL(z) == 0) return MAKE_INT(1);
-                    return double2real(cosh(INT_VAL(z)));
-  case tc_complex:
-  case tc_bignum:
-  case tc_rational: {
-      SCM ez = my_exp(z);
-      SCM inv_ez = div2 (MAKE_INT(1), ez);
-      return div2(add2(ez,inv_ez),
-                  double2real(2.0));
-  }
-  default:          error_bad_number(z);
+    case tc_real:    if (REAL_ZEROP(z)) return MAKE_INT(1);
+                     return double2real(cosh(REAL_VAL(z)));
+    case tc_integer: if (INT_VAL(z) == 0) return MAKE_INT(1);
+                     return double2real(cosh(INT_VAL(z)));
+    case tc_complex:
+    case tc_bignum:
+    case tc_rational: {
+                        SCM ez = my_exp(z);
+                        SCM inv_ez = div2 (MAKE_INT(1), ez);
+                        return div2(add2(ez,inv_ez),
+                                    double2real(2.0));
+                      }
+    default:          error_bad_number(z);
   }
   return STk_void; // for the compiler
 }
@@ -3428,19 +3825,19 @@ static SCM my_sinh(SCM z)
         but it is almost always faster to use exponentials
         (not used) */
   switch (TYPEOF(z)) {
-  case tc_real:     if (fpclassify(REAL_VAL(z)) == FP_ZERO) return MAKE_INT(0);
-                    return double2real(sinh(REAL_VAL(z)));
-  case tc_integer:  if (INT_VAL(z) == 0) return MAKE_INT(0);
-                    return double2real(sinh(INT_VAL(z)));
-  case tc_complex:
-  case tc_bignum:
-  case tc_rational: {
-      SCM ez = my_exp(z);
-      SCM inv_ez = div2 (MAKE_INT(1), ez);
-      return div2(sub2(ez,inv_ez),
-                  double2real(2.0));
-  }
-  default:          error_bad_number(z);
+    case tc_real:     if (REAL_ZEROP(z)) return MAKE_INT(0);
+                      return double2real(sinh(REAL_VAL(z)));
+    case tc_integer:  if (INT_VAL(z) == 0) return MAKE_INT(0);
+                      return double2real(sinh(INT_VAL(z)));
+    case tc_complex:
+    case tc_bignum:
+    case tc_rational: {
+                        SCM ez = my_exp(z);
+                        SCM inv_ez = div2 (MAKE_INT(1), ez);
+                        return div2(sub2(ez,inv_ez),
+                                    double2real(2.0));
+                      }
+    default:          error_bad_number(z);
   }
   return STk_void; // for the compiler
 }
@@ -3457,19 +3854,22 @@ static SCM my_tanh(SCM z)
         but this is always slower than using exponentials...
         (not used) */
   switch (TYPEOF(z)) {
-  case tc_real:     if (fpclassify(REAL_VAL(z)) == FP_ZERO) return MAKE_INT(0);
-                    return double2real(tanh(REAL_VAL(z)));
-  case tc_integer:  if (INT_VAL(z) == 0) return MAKE_INT(0);
-                    return double2real(tanh(INT_VAL(z)));
-  case tc_complex:
-  case tc_bignum:
-  case tc_rational: {
-      SCM ez = my_exp(z);
-      SCM inv_ez = div2 (MAKE_INT(1), ez);
-      return div2(sub2 (ez, inv_ez),
-                  add2 (ez, inv_ez));
-  }
-  default:          error_bad_number(z);
+    case tc_real:     if (REAL_ZEROP(z)) return MAKE_INT(0);
+                      return double2real(tanh(REAL_VAL(z)));
+    case tc_integer:  if (INT_VAL(z) == 0) return MAKE_INT(0);
+                      return double2real(tanh(INT_VAL(z)));
+    case tc_bignum:   if (BIGNUM_FITS_DOUBLE(BIGNUM_VAL(z)))
+                        return double2real(tanh(bignum2double(BIGNUM_VAL(z))));
+                      else
+                          return double2real(1.0); /* Cannot be exact! */
+    case tc_complex:
+    case tc_rational: {
+                        SCM ez = my_exp(z);
+                        SCM inv_ez = div2 (MAKE_INT(1), ez);
+                        return div2(sub2 (ez, inv_ez),
+                                    add2 (ez, inv_ez));
+                      }
+    default:          error_bad_number(z);
   }
   return STk_void; // for the compiler
 }
@@ -3480,14 +3880,14 @@ static SCM my_tanh(SCM z)
 static SCM my_asinh(SCM z) {
   /* asinh(z) = ln (z + SQRT(z^2 + 1)) */
   switch (TYPEOF(z)) {
-  case tc_real:     if (fpclassify(REAL_VAL(z)) == FP_ZERO) return MAKE_INT(0);
-                    return double2real(asinh(REAL_VAL(z)));
-  case tc_integer:  if (INT_VAL(z) == 0) return MAKE_INT(0);
-                    return double2real(asinh(INT_VAL(z)));
-  case tc_complex:
-  case tc_bignum:
-  case tc_rational: return my_log(add2(z, STk_sqrt(add2(mul2(z,z), MAKE_INT(1)))));
-  default:          error_bad_number(z);
+    case tc_real:     if (REAL_ZEROP(z)) return MAKE_INT(0);
+                      return double2real(asinh(REAL_VAL(z)));
+    case tc_integer:  if (INT_VAL(z) == 0) return MAKE_INT(0);
+                      return double2real(asinh(INT_VAL(z)));
+    case tc_complex:
+    case tc_bignum:
+    case tc_rational: return my_log(add2(z, STk_sqrt(add2(mul2(z,z), MAKE_INT(1)))));
+    default:          error_bad_number(z);
   }
   return STk_void; // for the compiler
 }
@@ -3630,7 +4030,7 @@ static inline int power_of_2_p(long x) {
   return 0;
 }
 
-SCM my_log2(SCM x, SCM b) {
+static SCM my_log2(SCM x, SCM b) {
   /* my_log2 has fast path for taking logs of fixnums, bignums and
      exact rationals in base two.  It uses a simple trick to extend
      this to "base which is power of two". */
@@ -3640,84 +4040,86 @@ SCM my_log2(SCM x, SCM b) {
   /* And now that we checked that the base is neither 0 nor 1: */
   if (x == MAKE_INT(1))  return MAKE_INT(0);
 
-  long base = INT_VAL(b);
-
   if (INTP(b)) {
-    /* Fast path for base two. When the number is negative, we compute
-       the exact log, and make a complex number with an exact real part,
-       and an inexact imaginary part (equal to pi/log(b) ).    */
+    long base = INT_VAL(b);
 
-    if (power_of_2_p(base)) {
-      switch (TYPEOF(x)) {
-      case tc_integer: {
-        unsigned long pwr = base;
-
-        long xx = INT_VAL(x);
-        if (power_of_2_p(xx) && base > 2)
-          return div2(my_log2(x,MAKE_INT(2)), my_log2(b,MAKE_INT(2)));
-
-        int pos = (xx > 0);
-
-        /* Explicitly check for +-1, so we give an exact result in these cases: */
-        if (xx == 1)  return MAKE_INT(0);
-        if (xx == -1) return Cmake_complex(MAKE_INT(0),double2real(MY_PI/log(base)));
-
-        xx = labs(xx);
-        if (xx == 0) STk_error("cannot take log of zero");
-        /* Linear search for the wanted power... */
-        for (unsigned long i=1; i < INT_LENGTH; i++, pwr *= base) {
-          if (xx == (long) pwr)
+    switch (TYPEOF(x)) {
+    case tc_bignum: {
+      /* Special case: bignums with fixnum base between 2 and 62. If the log is integer,
+         we can easily return an exact result using the GMP! */
+      if (base <= 62) { /* This is a GMP limitation */
+        mpz_t *xx = &BIGNUM_VAL(x);
+        mpz_t r;
+        mpz_init(r);
+        int sgn = mpz_sgn(*xx);
+        /* mpz_sizeinbase returns log(xx) in base two plus one, if it's
+           exact: */
+        unsigned long s = mpz_sizeinbase(*xx,base);
+        if (s != 1) {
+          mpz_ui_pow_ui(r, base, (s-1));
+          /* Now, is s-1 the exact log of xx in this base ? */
+          if (!mpz_cmpabs(r,*xx)) {
             /* If the number is negative, we return the same
                result, but with an imaginary part equal to
                PI/log(base). */
-            return pos
-              ? MAKE_INT(i)
-              : Cmake_complex(MAKE_INT(i),double2real(MY_PI/log(base)));
-        }
-        break;
-      }
-      case tc_bignum: {
-        if (base <= 62) { /* This is a GMP limitation */
-          mpz_t *xx = &BIGNUM_VAL(x);
-          mpz_t r;
-          mpz_init(r);
-          int sgn = mpz_sgn(*xx);
-          /* mpz_sizeinbase returns log(xx) in base two plus one, if it's
-             exact: */
-          unsigned long s = mpz_sizeinbase(*xx,base);
-          if (s != 1) {
-            mpz_ui_pow_ui(r, base, (s-1));
-            /* Now, is s-1 the exact log of xx in base 2 ? */
-            if (!mpz_cmpabs(r,*xx)) {
-              /* If the number is negative, we return the same
-               result, but with an imaginary part equal to
-               PI/log(base). */
-              mpz_clear(r);
-              return (sgn>0)
-                ? MAKE_INT(s-1)
+            mpz_clear(r);
+            return (sgn>0)
+              ? MAKE_INT(s-1)
               : Cmake_complex(MAKE_INT(s-1),double2real(MY_PI/log(base)));
-            }
           }
-          mpz_clear(r);
-          /* If not, do the floating-point work after the switch... */
         }
-        break;
+        mpz_clear(r);
       }
-      case tc_rational:
-        /* Do log(a/b) = log(a)/log(b).
-           This allows us to give exact answers to (log 1/32 2),
-           for example! */
-        return sub2(my_log2(RATIONAL_NUM(x),b),
-                    my_log2(RATIONAL_DEN(x),b));
+      break;
+    }
+
+    case tc_rational:
+      /* Do log(a/b) = log(a)/log(b).
+         This allows us to give exact answers to (log 1/32 2),
+         for example! */
+      return sub2(my_log2(RATIONAL_NUM(x),b),
+                  my_log2(RATIONAL_DEN(x),b));
+
+      /* When the number is negative, we compute
+         the exact log, and make a complex number with an exact real part,
+         and an inexact imaginary part (equal to pi/log(b) ).    */
+    case tc_integer: {
+      unsigned long pwr = base;
+
+      long xx = INT_VAL(x);
+
+      /* Fast path for base two. */
+      if (power_of_2_p(xx) && base > 2)
+        return div2(my_log2(x,MAKE_INT(2)), my_log2(b,MAKE_INT(2)));
+
+      int pos = (xx > 0);
+
+      /* Explicitly check for +-1, so we give an exact result in these cases: */
+      if (xx == 1)  return MAKE_INT(0);
+      if (xx == -1) return Cmake_complex(MAKE_INT(0),double2real(MY_PI/log(base)));
+
+      xx = labs(xx);
+      if (xx == 0) STk_error("cannot take log of zero");
+      /* Linear search for the wanted power... */
+      for (unsigned long i=1; i < INT_LENGTH; i++, pwr *= base) {
+        if (xx == (long) pwr)
+          /* If the number is negative, we return the same
+             result, but with an imaginary part equal to
+             PI/log(base). */
+          return pos
+            ? MAKE_INT(i)
+            : Cmake_complex(MAKE_INT(i),double2real(MY_PI/log(base)));
       }
+      break;
+    }
     }
   }
   return div2(my_log(x),my_log(b));
 }
 
-DEFINE_PRIMITIVE("log", log, subr12, (SCM x, SCM b))
+DEFINE_PRIMITIVE("log", log, subr12, (SCM z, SCM b))
 {
-    return (b)? my_log2(x,b) : my_log(x);
+    return (b)? my_log2(z,b) : my_log(z);
 }
 
 
@@ -3754,71 +4156,34 @@ DEFINE_PRIMITIVE("square", square, subr1, (SCM z))
  * positive real part, or zero real part and non-negative imaginary part.
 doc>
  */
-static SCM my_sqrt_exact(SCM z) {
-  if (zerop(z))     return MAKE_INT(0);
-  if (negativep(z)) return Cmake_complex(MAKE_INT(0),
-                                         my_sqrt_exact(mul2(MAKE_INT(-1UL), z)));
-
-  if (INTP(z)) {
-    long   i = INT_VAL(z);
-    double d = (double) sqrt((double) i);
-
-    return ((int) d * (int) d == i)? MAKE_INT((int) d) : double2real(d);
-
-  } else { /* This is a bignum */
-
-    mpz_t z0;
-    mpz_init(z0);
-
-    if (mpz_perfect_square_p(BIGNUM_VAL(z))) {
-      /* We're lucky! It's a perfect square, and the GMP
-         will compute the exact result. */
-      mpz_sqrt(z0,BIGNUM_VAL(z));
-      return bignum2number(z0);
-    }
-
-    /* Does it fit a double? If so, use plain C sqrt. It's not exact
-       anyway, since we checked above with the result from
-       mpz_sqrtrem... */
-    double r = bignum2double(BIGNUM_VAL(z));
-    if (isfinite(r)) return double2real(sqrt(r));
-
-    mpz_sqrt(z0,BIGNUM_VAL(z));
-    SCM x0 = bignum2number(z0);
-    /* If x0 does not fit a double, we don't need to waste time with
-       an approximation. Return infinity. */
-    r = bignum2double(BIGNUM_VAL(x0));
-    if (!isfinite(r)) return double2real(plus_inf);
-
-    /* Ok, we tried everything. There's only the slow path now! */
-    SCM x = x0;
-    SCM x_new = x0;
-    SCM err = x0;
-
-    /* Approximate the square root... Essentially, Newton's method,
-       but coded using STklos' internal sub2, div2, mul2, abs
-       functions.  */
-    while(STk_numgt2(err, rational_epsilon) > 0 &&
-          isfinite(REAL_VAL(exact2inexact(x_new)))) {
-        x_new = sub2(x, div2(sub2(mul2(x, x), z),
-                             mul2(x, MAKE_INT(2))));
-        err = STk_abs(sub2(x_new, x));
-        x = x_new;
-    }
-    /* Return inexact, because if we got here, the square of this
-       result will not equal to z (it's an approximation, so it would
-       be strange to give an "exact" result that is not "exactly" the
-       result of the operation). But for floating-point, it is
-       acceptable to offer an approximation.  */
-    return exact2inexact(x_new);
-  }
-}
-
 static inline SCM my_sqrt_complex(SCM z)
 {
   SCM aa, bb;
   SCM a = COMPLEX_REAL(z);
   SCM b = COMPLEX_IMAG(z);
+
+  /* Handle infinities. For example,
+     (sqrt 2.0-inf.0i)  => +inf.0-inf.0i
+     (sqrt 2.0+inf.0i)  => +inf.0+inf.0i
+     (sqrt +inf.0-2i)   => +inf.0-0.0i
+     (sqrt +inf.0+2i)   => +inf.0+0.0i
+     (sqrt -2.0-inf.0i) => +inf.0-inf.0i
+     (sqrt -2.0+inf.0i) => +inf.0+inf.0i
+     (sqrt -inf.0-2i)   => 0.0-inf.0i
+     (sqrt -inf.0+2i)   => 0.0+inf.0i   */
+  if (IS_INFP(a)) {
+    double sign_of_b;
+    if (REALP(b))          sign_of_b = signbit(REAL_VAL(b));
+    else if (zerop(b))     sign_of_b = 0.0;
+    else if (positivep(b)) sign_of_b = +1.0;
+    else                   sign_of_b = -1.0;
+
+    return (REAL_VAL(a) > 0.0)
+      ? Cmake_complex(double2real(plus_inf), double2real(copysign(0.0, sign_of_b)))
+      : Cmake_complex(double2real(0.0), double2real(copysign(plus_inf, sign_of_b)));
+  }
+
+  if (IS_INFP(b)) return Cmake_complex(double2real(plus_inf), b);
 
   /* Given a, b we will compute A, B such that the square root of
      the complex number a+bi is
@@ -3850,28 +4215,62 @@ static inline SCM my_sqrt_complex(SCM z)
   } else {
     /* a >= 0 */
     aa = STk_sqrt(div2(add2(a, absolute(z)), MAKE_INT(2)));
-    bb = zerop(aa) ? double2real(0.0): div2(b,mul2(aa,MAKE_INT(2)));
+    if (zerop(aa))
+        bb = (negativep(b) || (REALP(b) && signbit(REAL_VAL(b))))
+            ? double2real(-0.0)
+            : double2real(+0.0);
+    else
+        bb = div2(b,mul2(aa,MAKE_INT(2)));
   }
   return make_complex(aa, bb);
 }
+
+static SCM my_expt(SCM x, SCM y);
 
 DEFINE_PRIMITIVE("sqrt", sqrt, subr1, (SCM z))
 {
   switch (TYPEOF(z)) {
     case tc_integer:
-    case tc_bignum:   return my_sqrt_exact(z);
-    case tc_rational: return div2(my_sqrt_exact(RATIONAL_NUM(z)),
-                                  my_sqrt_exact(RATIONAL_DEN(z)));
-    case tc_real:     if (REAL_VAL(z) < 0 && FINITE_REALP(z))
-                        return Cmake_complex(MAKE_INT(0),
-                                             double2real(sqrt(-REAL_VAL(z))));
-                      return double2real(sqrt(REAL_VAL(z)));
+    case tc_bignum:
+    case tc_rational: return my_expt(z, half);
+    case tc_real:     return my_expt(z, half); // FIXME: should be 0.5 ?
     case tc_complex:  return my_sqrt_complex(z);
     default:          error_bad_number(z);
   }
   return STk_void; /* never reached */
 }
 
+/*
+<doc R7RS exact-integer-sqrt
+ * (exact-integer-sqrt k)
+ *
+ * Returns two non negatives integers |s| and |r| where
+ * |k=s**2+r| and |k<(s+1)**2|.
+ *
+ * @lisp
+ * (exact-integer-sqrt 4)     => 2 0
+ * (exact-integer-sqrt 5)     => 2 1
+ * @end lisp
+doc>
+*/
+EXTERN_PRIMITIVE("fxsqrt", fxsqrt, subr1, (SCM o));
+DEFINE_PRIMITIVE("exact-integer-sqrt", exact_int_sqrt, subr1, (SCM n))
+{
+  if ( (!(INTP(n) || BIGNUMP(n))) ||
+       negativep(n))
+    STk_error("non negative integer expected. It was: ~s", n);
+
+  if (INTP(n)) return STk_fxsqrt(n);
+
+  mpz_t root;
+  mpz_t rem;
+  mpz_init(root);
+  mpz_init(rem);
+  mpz_sqrtrem(root, rem, BIGNUM_VAL(n));
+  return STk_n_values(2,
+                      bignum2number(root),
+                      bignum2number(rem));
+}
 
 /*
 <doc expt
@@ -3883,19 +4282,36 @@ DEFINE_PRIMITIVE("sqrt", sqrt, subr1, (SCM z))
 doc>
  */
 
-static inline SCM exact_exponent_expt(SCM x, SCM y)
+static inline SCM my_expt_basic(SCM x, long y) {
+    /* x ^ y, y POSITIVE FIXNUM */
+
+    /* Does repeated squaring. This will take at most
+       64 iterations inside the loop (because it runs in
+       O(log(n)) time).    */
+    SCM nx, val = MAKE_INT(1);
+    long ny = 1;
+
+    while (y > 1) {
+        nx = mul2(x, x);
+        ny = y / 2;
+        if (y & 1) val = mul2(x, val);
+        x = nx;
+        y = ny;
+    }
+    return mul2(val, x);
+}
+
+
+static inline SCM expt_exact_positivefixnum(SCM x, long y)
 {
+  /* x^y, with x EXACT and y POSITIVE FIXNUM */
+
   mpz_t res;
   SCM scm_res;
 
-  /* y is already known to be exact; so if it is zero,
-     return exact one. */
-  if (zerop(y)) return MAKE_INT(1);
-
-  if (zerop(x) || (x == MAKE_INT(1))) return x;
-
-  if (TYPEOF(y) == tc_bignum)
-    STk_error("exponent too big: ~S", y);
+  /* Fast path for squaring. For larger exponents it isn't worth it, but for
+     '2' it's much faster to just call mul2(x,x).  */
+  if (y == 2) return mul2(x, x);
 
   switch (TYPEOF(x)) {
     case tc_integer:
@@ -3904,92 +4320,511 @@ static inline SCM exact_exponent_expt(SCM x, SCM y)
          without it. */
       long sign = (INT_VAL(x) < 0) ? -1 : +1;
 
-      mpz_ui_pow_ui(res, (unsigned long) (sign*INT_VAL(x)), (unsigned long) INT_VAL(y));
+      mpz_ui_pow_ui(res, (unsigned long) (sign*INT_VAL(x)),
+                         (unsigned long) y);
 
-      /* Put back the sign, if needed (that is, if sign (of x) < 0 and the exponent is odd): */
-      if (sign<0 && ((INT_VAL(y)) & 1UL)) mpz_neg(res,res);
+      /* Put back the sign, if needed
+         (that is, if sign (of x) < 0 and the exponent is odd): */
+      if (sign<0 && (y & 1UL)) mpz_neg(res,res);
       scm_res = bignum2number(res);
       mpz_clear(res);
       return scm_res;
     case tc_bignum:
       mpz_init(res);
-      mpz_pow_ui(res, BIGNUM_VAL(x), INT_VAL(y));
+      mpz_pow_ui(res, BIGNUM_VAL(x), y);
       scm_res = bignum2number(res);
       mpz_clear(res);
       return scm_res;
     case tc_rational:
-      return make_rational(exact_exponent_expt(RATIONAL_NUM(x), y),
-                           exact_exponent_expt(RATIONAL_DEN(x), y));
-    default: {
-      SCM nx, ny, val = MAKE_INT(1);
+      return make_rational(expt_exact_positivefixnum(RATIONAL_NUM(x), y),
+                           expt_exact_positivefixnum(RATIONAL_DEN(x), y));
+    default: // tc_complex and tc_real in fact
+        return my_expt_basic(x, y);
+  }
+}
 
-      while (y != MAKE_INT(1)) {
-        nx = mul2(x, x);
-        ny = int_quotient(y, MAKE_INT(2));
-        if (STk_evenp(y) == STk_false) val = mul2(x, val);
-        x = nx;
-        y = ny;
-      }
-      return mul2(val, x);
+static SCM my_expt_real_positivefixnum(SCM x, SCM y) {
+  /* x^y, with x REAL and y POSITIVE FIXNUM */
+
+  /* Treat special cases where x = +0.0, -0,0, +1.0 or -1.0 */
+  double val = REAL_VAL(x);
+
+  if (val == 0.0) {
+    if (signbit(val))
+      // x = -0.0 result is -0.0 or + 0.0 depending of y's parity
+      return (number_parity(y)==-1) ? x : double2real(0.0);
+    else
+      // x = +0.0 retult is always +0.0
+      return x;
+  }
+  if (val == +1.0) return x;
+  if (val == -1.0) return double2real(number_parity(y));
+  return my_expt_basic(x, INT_VAL(y));
+}
+
+static inline int represents_exact(SCM x) {
+    /* Will return 1 iff x represents some number with integer or rational components exactly.
+       2/3    => 1
+       2      => 1
+       1.2    => 0
+       1.0    => 1
+       1+2i   => 1
+       2.0-3i => 1
+       2/3-4i => 1
+       2.2-4i => 0
+     */
+    return (isexactp(x) ||
+            (REALP(x) && REAL_REPRESENTS_INT(REAL_VAL(x))) ||
+            (RATIONALP(x) && represents_exact(RATIONAL_DEN(x)) && represents_exact(RATIONAL_NUM(x))) ||
+            (COMPLEXP(x) && represents_exact(COMPLEX_REAL(x)) && represents_exact(COMPLEX_IMAG(x))));
+}
+
+static inline SCM expt_via_log(SCM x, SCM y) {
+    /* x^y, GENERAL exp-log method */
+   SCM z = my_exp(mul2(my_log(x),y));
+   /* The exp-log method above is not perfect, and it introduces
+      error. We'll try to fix.
+      If:
+
+         1. x is neither inifnite nor NaN and
+         2. The exponent is either a fixnum or rational which
+            does NOT contain bignums,
+
+      then we do 3 iterations of Newton's method, which should be
+      enough to get the best possible approximation to the actual
+      value.
+
+      NOTE: The intention is NOT to try to get correct results for
+      cases when range reduction would be needed, as for example
+
+      (expt (- (expt 10 1000) 1) +1234567890987654321i)
+
+      These are not possible without large-precision arithmetic,
+      which we don't have.
+
+      We only want to get the manageable results more precise.
+   */
+   if (( (finitep(x) && !STk_isnan(x)) || !REALP(x) ) &&
+       (INTP(y) || (RATIONALP(y) &&
+                    INTP(RATIONAL_DEN(y)) &&
+                    INTP(RATIONAL_NUM(y))))) {
+       /* y is either p/1 or p/q. */
+       SCM p = INTP(y) ? y           : RATIONAL_NUM(y);
+       SCM q = INTP(y) ? MAKE_INT(1) : RATIONAL_DEN(y);
+       /*
+         Newton's method:
+         z = exp( p/q log(a+bi) )
+         K = log(x)^p
+         repeat:
+             z_(n+1) = [ (q-1) z_n ^ q + K ] / [ q z_n ^ (q-1) ],
+       */
+       SCM K = negativep(p)
+           ? invert(my_expt_basic(x, - INT_VAL(p)))
+           : my_expt_basic(x, INT_VAL(p));
+       SCM z_new;
+       SCM z_prev = MAKE_INT(0);
+
+       /* Three iterations: */
+       for(int i=0; i<3; i++) {
+           z_new = add2(mul2(sub2(q,MAKE_INT(1)),
+                             my_expt_basic(z, INT_VAL(q))),
+                        K);
+
+           /* If z_new is inf or NaN, don't continue, because we'll
+              divide inf by it and end up with a NaN. Just return
+              +inf.0. */
+           if (IS_INFP(z_new) || STk_isnan(z_new) ||
+               (BIGNUMP(z_new) && !BIGNUM_FITS_DOUBLE(z_new)))
+               break;
+           z_new = div2(z_new,
+                        mul2(q,
+                             my_expt_basic(z,
+                                           INT_VAL(q)-1)));
+
+           /* If z = z_new we got a perfect solution!
+              If z_new = z_prev we are bouncing back and forth, and perhaps the
+              solution is not representable as a double float...  In both cases,
+              we break and deliver the best we have (z) */
+           if (STk_numeq2(z, z_new) || STk_numeq2(z_new, z_prev)) break;
+
+           z_prev = z;
+           z = z_new;
+       }
+   }
+   /* If the arguments were exact AND the answer is float BUT
+      represents some exact number perfectly, convert: */
+   if (isexactp(x) &&
+       isexactp(y) &&
+       represents_exact(z)) return STk_inex2ex(z);
+
+   return z;
+}
+
+/* Forward declaration, because my_expt_exact_x_rational_y uses it: */
+static SCM my_expt(SCM x, SCM y);
+
+static SCM my_expt_exact_x_rational_y (SCM x, SCM y) {
+    /* x^y, with x EXACT POSITIVE and y RATIONAL */
+
+    /* y = m/n */
+    SCM m = RATIONAL_NUM(y);
+    SCM n = RATIONAL_DEN(y);
+
+    /* If y is not 1/n, that is, it is m/n with m > 1, then do (
+       x^1/n )^m. We take n-th root first, then m-th power */
+    if (m != MAKE_INT(1)) return my_expt(my_expt(x, div2(MAKE_INT(1), n)), m);
+
+    /* Rational x: do powers of numerator and denominator separately.*/
+    if (RATIONALP(x)) {
+        SCM a = RATIONAL_NUM(x);
+        SCM b = RATIONAL_DEN(x);
+        SCM root_a = my_expt_exact_x_rational_y(a, y);
+        SCM root_b = my_expt_exact_x_rational_y(b, y);
+
+        if(IS_INFP(root_a) || IS_INFP(root_b)) {
+          /* Special case: if one of root_a or root_b is infinite, the
+             following div2 will yield a NaN. Better convert x to an
+             inexact.          */
+          return STk_expt(exact2inexact(x), y);
+        }
+        return div2(root_a, root_b);
     }
-  }
-}
 
-static SCM my_expt(SCM x, SCM y)
-{
-  /* y is >= 0 */
-  switch (TYPEOF(y)) {
-    case tc_integer:
-    case tc_bignum:
-      return exact_exponent_expt(x, y);
-    case tc_rational:
-    case tc_real:
-      {
-        if (zerop(y)) return double2real(1.0);
-        if (zerop(x)) return (x==MAKE_INT(0)) ? x : double2real(0.0);
-        if (REALP(y)) {
-          if (REALP(x) && !negativep(x)) {
-            /* real ^ real, see if we can use pow: */
-            double r = pow(REAL_VAL(x),REAL_VAL(y));
-            if (!isinf(r) || /* no overflow, return r */
-                (!FINITE_REALP(x)) || !FINITE_REALP(y)) /* not overflow, one arg. was inf! */
-              return double2real(r);
-          }
-          if (! (REAL_VAL(y) - floor(REAL_VAL(y))))
-            /* It represents an integer precisely! Turn the exponent into
-               an exact number and call exact_exponent_expt: */
-            return exact2inexact(exact_exponent_expt(x, (inexact2exact(y))));
-          /* Either r overflowed, or y didn't represent an integer perfectly.
-             Fall through to use STklos' arithmetic version of
-             exp(log(x) * y)                                                  */
+    /**
+       From here on, x is either fixnum or bignum!
+    **/
+
+    /* The GMP does not extract n-th root when n is a bignum
+       (just as it also doesn't compute a^b when b is a
+       bignum), so we can return inexact zero). */
+    if (BIGNUMP(n)) return double2real(0.0);
+
+    /**
+       SPECIAL CASE: n = 2 (square root)
+    **/
+
+    if (BIGNUMP(x) && n == MAKE_INT(2)) {
+
+        mpz_t z0;
+        mpz_init(z0);
+        if (mpz_perfect_square_p(BIGNUM_VAL(x))) {
+            /* We're lucky! It's a perfect square, and the GMP
+               will compute the exact result. */
+            mpz_sqrt(z0, BIGNUM_VAL(x));
+            return bignum2number(z0);
         }
-      }
-      /* FALLTHROUGH */
-    case tc_complex:
-      if (zerop(x)) {
-        /* R7RS: The value of 0^z is 1 if (zero? z), 0 if (real-part z) is positive,
-           and an error otherwise. Similarly for 0.0^z, with inexact results.*/
-        if (positivep(COMPLEX_REAL(y))) {
-          return isexactp(x) ? MAKE_INT(0) : double2real(0.0);
+        /* Does it fit a double? If so, use plain C sqrt. It's not exact
+           anyway, since we checked above with the result from
+           mpz_sqrtrem... */
+        double r = bignum2double(BIGNUM_VAL(x));
+        if (isfinite(r)) return double2real(sqrt(r));
+
+        /* z0, x0 are an approximation of the square root. */
+        mpz_sqrt(z0, BIGNUM_VAL(x));
+        SCM x0 = bignum2number(z0);
+
+        /* If the result from mpz_sqrt does not fit a double, we don't
+           need to waste time with an approximation. Return
+           infinity. */
+        r = mpz_get_d(z0);
+        if (!isfinite(r)) return double2real(plus_inf);
+
+        /* Ok, we tried everything. There's only the slow path now! */
+        SCM z = x0;
+        SCM z_new = x0;
+        SCM err = x0;
+
+        /* Approximate the square root... Essentially, Newton's method,
+           but coded using STklos' internal sub2, div2, mul2, abs
+           functions.  */
+        while(STk_numgt2(err, rational_epsilon) > 0 &&
+              isfinite(REAL_VAL(exact2inexact(z_new)))) {
+            z_new = sub2(z, div2(sub2(mul2(z, z), x),
+                                 mul2(z, MAKE_INT(2))));
+            err = STk_abs(sub2(z_new, z));
+            z = z_new;
         }
+        /* Return inexact, because if we got here, the square of this
+           result will not equal to z (it's an approximation, so it would
+           be strange to give an "exact" result that is not "exactly" the
+           result of the operation). But for floating-point, it is
+           acceptable to offer an approximation.  */
+        return exact2inexact(z_new);
+    }
+
+    /* Fixnum sqrt: */
+    if (INTP(x) && n == MAKE_INT(2)) {
+        double res = sqrt((double)(INT_VAL(x)));
+        /* If the C-sqrt returned an integer, we're lucky! Make an int
+           from it (because the argument to Scheme-sqrt was exact) and
+           return it! Otherwise, return the real. */
+        return (res == floor(res))
+            ? MAKE_INT((long)floor(res))
+            : double2real(res);
+    }
+
+    /**
+       GENERAL CASE: n-th root
+    **/
+
+    /* We use the GMP to compute the n-th root, because it is easy.
+       Below we first convert x to bignum if it was a fixnum. */
+
+    mpz_t *x_val;
+    if (BIGNUMP(x))
+        x_val = &BIGNUM_VAL(x);
+    else {
+        x_val = STk_must_malloc(sizeof(mpz_t));
+        mpz_init_set_si(*x_val, INT_VAL(x));
+    }
+
+    mpz_t res;
+    mpz_init(res);
+    /* mpz_root, GMP manual: "Return non-zero if the computation
+       was exact, i.e., if op is rop to the nth power" */
+
+    int neg = (mpz_sgn(*x_val) < 0)? +1 : 0;
+
+    if (neg) mpz_neg (*x_val,  *x_val);
+    if (mpz_root(res, *x_val, labs(INT_VAL(n)))) {
+        /* If we're here then res is the exact root.
+           Of course, if it was negative we multiply by complex_i: */
+        if (neg)
+            return mul2(bignum2number(res), complex_i);
         else
-          STk_error("power of zero to a complex exponent with negative real part ~S", y);
-      }
-      else
-        return my_exp(mul2(my_log(x),y));
-      /* FALLTHROUGH */
-    default:
-      error_cannot_operate("expt", x, y);
-  }
-  return STk_void; /* never reached */
+            return bignum2number(res);
+    }
+    /* Not exact! Last resort: */
+    if (neg) mpz_neg (*x_val,  *x_val);
+    return expt_via_log(x,y);
 }
 
+static SCM my_expt_real_real(SCM x, SCM y) {
+  /* x^y, with x REAL and y REAL */
+
+    /* y == 0.5 (sqrt): */
+    if (REAL_VAL(y) == 0.5) {
+        /* The C function sqrt will return a NaN for "-inf", because it
+           doesn't handle complexes. We treat this as a special case,
+           returning -inf.0i */
+        if (IS_INFP(x) && REAL_VAL(x) < 0.0)
+            return make_complex(MAKE_INT(0),
+                                double2real(plus_inf));
+        /* sqrt(negative) -> complex with exact zero real part. */
+        return (REAL_VAL(x) < 0)
+            ? make_complex(MAKE_INT(0), double2real(sqrt(-REAL_VAL(x))))
+            : double2real(sqrt(REAL_VAL(x)));
+    }
+
+    /* all other exponents.
+
+       1. exp-via-log if x<0 and the exact algorithm
+       2. if the float exponent represents an exact integer.
+
+       FIXME: do we really get more precision doing (2)? Or should we
+       be using pow(.,.)?     */
+    if (REAL_VAL(x) < 0)
+        return expt_via_log(x,y);
+    if (REAL_REPRESENTS_INT(REAL_VAL(y)))
+        return my_expt_real_positivefixnum(x, MAKE_INT((long)floor(REAL_VAL(y))));
+    return double2real(pow(REAL_VAL(x),REAL_VAL(y)));
+}
+
+
+static inline int exact_int_or_ratio_p(SCM x) {
+    return BIGNUMP(x) || RATIONALP(x) || INTP(x);
+}
+
+static SCM my_expt(SCM x, SCM y) {
+/*
+      x         y     result
+=====================================================
+-----------------------------------------------------  y = NaN:
+     !=0    +-NaN     +NaN
+-----------------------------------------------------  y = 0:
+                0     1
+              0.0     1.0
+-----------------------------------------------------  x = 0, 1, -1:
+       1             1
+      -1       int   1 or -1
+       0     -a+bi   error
+       0      < 0    error
+       0      >=0    0
+----------------------------------------------------- y = 1, 1.0, 0.0:
+                1    x
+              1.0    inex(x)
+     0.0    -a+bi    error
+-----------------------------------------------------  x REAL:
+   +-NaN             +NaN
+    +1.0       big   x
+    -1.0       big   +-x (parity of y)
+    -0.0       big   +-0.0 (parity of y)
+    +0.0      +big   +0.0
+] 0.0,+1.0[   +big   +0.0
+]-1.0, 0.0[   +big   0.0 * parity(y)
+   +real      +big   +inf.0
+   -real      +big   +inf.0 * parity(y)
+    real   +fixnum   expt_real_positivefixnum
+    -0.0             +-0.0 (parity of y)
+     0.0             0.0
+    real      real   my_expt_real_real(x, y)
+   -real       1/2   make_complex(0, -sqrt(x))
+   +real       1/2   sqrt(x)
+    real +rational   expt_via_log(x, y)
+    real   complex   expt_via_log(x, y)
+    real       < 0   1 / exp(x,-y)
+----------------------------------------------------- x EXACT except 0, 1:
+   exact      +big   error
+   exact   +fixnum   expt_exact_positivefixnum(x,y)
+   exact   -fixnum   1 / expt_exact_positivefixnum(x,y)
+  +exact +rational   my_expt_exact_x_rational_y(x, y)
+  +exact -rational   1 / my_expt_exact_x_rational_y(x, -y)
+  -exact       1/2   make-complex(0, my_expt_exact_x_rational_y(-x,y)
+  -exact      -1/2   make-complex(0, 1 / (my_expt_exact_x_rational_y(-x,-y))
+   exact  rational   expt_via_log(x, y)
+  +exact      real   pow(x,y) ; x represents int
+   exact      real   expt_via_log
+   exact   complex   expt_via_log(x, y)
+----------------------------------------------------- x COMPLEX:
+ complex      +real  expt_exact_positivefixnum(x,y)      IF y represents int
+ complex      -real  1 / expt_exact_positivefixnum(x,y)  IF y represents int
+ complex      +int   expt_exact_positivefixnum(x,y)
+ complex      -int   1 / expt_exact_positivefixnum(x,y)
+ complex             expt_via_log(x, y)
+*/
+    /* y = +-NaN */
+    if (STk_isnan(y) && x != MAKE_INT(0)) return double2real(STk_NaN);
+    /* y = 0: */
+    if (y == MAKE_INT(0))     return MAKE_INT(1);
+    if (REALP(y) && zerop(y)) return double2real(1.0);
+
+    /* x = 0, 1: */
+    if (x == MAKE_INT(1))     return MAKE_INT(1);
+    if (x == MAKE_INT(-1UL)
+        && (INTP(y) || BIGNUMP(y)))
+        return MAKE_INT(1 * number_parity(y));
+    if (x == MAKE_INT(0)) {
+        if (COMPLEXP(y) && negativep(COMPLEX_REAL(y)))
+            STk_error("power of zero to a complex exponent with negative real part ~S", y);
+        if (negativep(y))
+            STk_error("division by 0");
+        return MAKE_INT(0);
+    }
+
+    /* y = 1, 1.0, 0.0: */
+    if (y == MAKE_INT(1))               return x;
+    if (REALP(y) && REAL_VAL(y) == 1.0) return exact2inexact(x);
+    if (REALP(x)
+        && zerop(x)
+        && COMPLEXP(y)
+        && negativep(COMPLEX_REAL(y)))
+
+        STk_error("power of zero to a complex exponent with negative real part ~S", y);
+
+    /* x REAL: */
+    if (REALP(x) && isnan(REAL_VAL(x)))   return double2real(STk_NaN);
+    if (REALP(x) && BIGNUMP(y)) {
+        if (REAL_VAL(x) == 1.0)           return x;
+        if (REAL_VAL(x) == -1.0)          return double2real(number_parity(y));
+        if (REAL_VAL(x) == -0.0)          return double2real(- number_parity(y) * -0.0);
+        if (REAL_VAL(x) == 0.0)           return x;
+        if (REAL_VAL(x) >  0.0 && REAL_VAL(x) < 1.0)  return double2real(0.0);
+
+        if (REAL_VAL(x) > -1.0 && REAL_VAL(x) < 0.0) {
+            if (mpz_odd_p(BIGNUM_VAL(y))) return double2real(-0.0);
+            else                          return double2real(+0.0);
+        }
+        return (REAL_VAL(x) < 0)
+            ? double2real((- number_parity(y)) * minus_inf)
+            : double2real(plus_inf);
+    }
+    if (REALP(x) && INTP(y) && INT_VAL(y)>0) return my_expt_real_positivefixnum(x,y);
+    if (REALP(x) && zerop(x))                return (negativep(x) && number_parity(y)==-1)
+                                                 ? double2real(-0.0)
+                                                 : double2real(0.0);
+    if (REALP(x) && REALP(y))                return my_expt_real_real(x, y);
+
+    /* -x ^ 1/2 always has zero real part, while this is not true for
+       -x ^ 1/r, for other values r. So we explicitly set the real part to exact zero
+       when computing negative ^ 1.2.
+       Also, when y is 1/2, we use C sqrt. */
+
+    // finite ^ 1/2:
+    if (REALP(x) &&
+        RATIONALP(y) &&
+        RATIONAL_NUM(y)==MAKE_INT(1) &&
+        RATIONAL_DEN(y)==MAKE_INT(2))        return negativep(x)
+                                               ? make_complex(MAKE_INT(0),
+                                                              double2real(sqrt(-REAL_VAL(x))))
+                                               : double2real(sqrt(REAL_VAL(x)));
+    // finite ^ 1/s:
+    if (REALP(x) && RATIONALP(y))            return expt_via_log(x,y);
+
+    if (REALP(x) && COMPLEXP(y))              return expt_via_log(x,y);
+    if (REALP(x) && negativep(y))             return invert(my_expt(x, flip(y)));
+
+    /* x EXACT except 0, 1: */
+    if (exact_int_or_ratio_p(x) && BIGNUMP(y)) STk_error("exponent too large: ~S", y);
+    if (exact_int_or_ratio_p(x) && INTP(y))    return positivep(y)
+                                         ? expt_exact_positivefixnum(x, INT_VAL(y))
+                                         : invert(expt_exact_positivefixnum(x, INT_VAL(y)));
+    /* Three cases for exact x and rational y: */
+    // +exact +rational
+    if (exact_int_or_ratio_p(x) &&
+        !negativep(x) &&
+        RATIONALP(y))                            return negativep(y)
+                                                     ? invert(my_expt_exact_x_rational_y(x, flip(y)))
+                                                     : my_expt_exact_x_rational_y(x, y);
+    // -exact       1/2
+    if (exact_int_or_ratio_p(x) &&
+        RATIONALP(y) &&
+        RATIONAL_NUM(y)==MAKE_INT(1) &&
+        RATIONAL_DEN(y)==MAKE_INT(2))            return make_complex(MAKE_INT(0),
+                                                                     my_expt_exact_x_rational_y(flip(x), y));
+    // -exact      -1/2
+    if (exact_int_or_ratio_p(x) &&
+        RATIONALP(y) &&
+        RATIONAL_NUM(y)==MAKE_INT(-1UL) &&
+        RATIONAL_DEN(y)==MAKE_INT(2))            return make_complex(MAKE_INT(0),
+                                                                     invert(my_expt_exact_x_rational_y(flip(x), flip(y))));
+
+    if (exact_int_or_ratio_p(x) && RATIONALP(y)) return expt_via_log(x, y);
+    if (exact_int_or_ratio_p(x) && REALP(y))     return REAL_REPRESENTS_INT(REAL_VAL(y)) && !negativep(x)
+                                                     ? double2real(pow(REAL_VAL(exact2inexact(x)),REAL_VAL(y)))
+                                                     : expt_via_log(x,y);
+    if (exact_int_or_ratio_p(x) && COMPLEXP(y))  return expt_via_log(x,y);
+
+    /* x COMPLEX: */
+
+    if (COMPLEXP(x)) {
+        if (REALP(y)
+            && (REAL_REPRESENTS_INT(REAL_VAL(y))))
+            return positivep(y)
+                ? exact2inexact(expt_exact_positivefixnum(x, floor(REAL_VAL(y))))
+                : invert(expt_exact_positivefixnum(x, floor(REAL_VAL(y))));
+        if (INTP(y))
+            return positivep(y)
+                ? expt_exact_positivefixnum(x, INT_VAL(y))
+                : invert(expt_exact_positivefixnum(x, INT_VAL(y)));
+        if ((RATIONALP(y) &&
+             RATIONAL_NUM(y)==MAKE_INT(1) &&
+             RATIONAL_DEN(y)==MAKE_INT(2))
+            ||
+            (REALP(y) && REAL_VAL(y) == 0.5))
+            return REALP(y)
+                ? STk_ex2inex(my_sqrt_complex(x))
+                : my_sqrt_complex(x);
+        return expt_via_log(x,y);
+    }
+    return STk_false; /* Should not be reached */
+}
 
 DEFINE_PRIMITIVE("expt", expt, subr2, (SCM x, SCM y))
 {
+  if (x == MAKE_INT(1) && REALP(y) && EXACTP(y))
+    return MAKE_INT(1);
   if (!COMPLEXP(y) && negativep(y))
-    return div2(MAKE_INT(1),
-                my_expt(x, sub2(MAKE_INT(0), y)));
+    return div2(MAKE_INT(1), my_expt(x, sub2(MAKE_INT(0), y)));
   return my_expt(x, y);
 }
 
@@ -4088,12 +4923,12 @@ DEFINE_PRIMITIVE("make-rectangular", make_rectangular, subr2, (SCM r, SCM i))
 }
 
 
-DEFINE_PRIMITIVE("make-polar", make_polar, subr2, (SCM a, SCM m))
+DEFINE_PRIMITIVE("make-polar", make_polar, subr2, (SCM m, SCM a))
 {
-  if (STk_realp(a) == STk_false) error_not_a_real_number(a);
   if (STk_realp(m) == STk_false) error_not_a_real_number(m);
+  if (STk_realp(a) == STk_false) error_not_a_real_number(a);
 
-  return make_polar(a, m);
+  return make_polar(m, a);
 }
 
 
@@ -4181,19 +5016,19 @@ DEFINE_PRIMITIVE("inexact->exact", inex2ex, subr1, (SCM z))
 doc>
  */
 
-DEFINE_PRIMITIVE("number->string", number2string, subr12, (SCM n, SCM base))
+DEFINE_PRIMITIVE("number->string", number2string, subr12, (SCM z, SCM base))
 {
   long b = (base)? STk_integer_value(base) : 10L;
   char *s, buffer[100];
-  SCM z;
+  SCM zz;
 
-  if (!NUMBERP(n))                            error_bad_number(n);
+  if (!NUMBERP(z))                            error_bad_number(z);
   if (b != 2 && b != 8 && b != 10 && b != 16) error_incorrect_radix(base);
 
-  s = number2Cstr(n, b, buffer, sizeof(buffer));
-  z = STk_makestring(strlen(s), s);
+  s = number2Cstr(z, b, buffer, sizeof(buffer));
+  zz = STk_makestring(strlen(s), s);
   if (s != buffer) STk_free(s);
-  return z;
+  return zz;
 }
 
 /*
@@ -4233,13 +5068,13 @@ DEFINE_PRIMITIVE("string->number", string2number, subr12, (SCM str, SCM base))
 
 /*
 <doc EXT decode-float
- * (decode-float n)
+ * (decode-float x)
  *
  * |decode-float| returns three exact integers: |significand|, |exponent|
  * and |sign| (where |-1 \<= sign \<= 1|). The values returned by
  * |decode-float| satisfy:
  * @lisp
- * n = (* sign significand (expt 2 exponent))
+ * x = (* sign significand (expt 2 exponent))
  * @end lisp
  * Here is an example of |decode-float| usage.
  * @lisp
@@ -4334,11 +5169,11 @@ DEFINE_PRIMITIVE("float-max-exponent", float_max_exp, subr0, ())
   return MAKE_INT(DBL_MAX_EXP - DBL_MANT_DIG);
 }
 
-DEFINE_PRIMITIVE("decode-float", decode_float, subr1, (SCM n))
+DEFINE_PRIMITIVE("decode-float", decode_float, subr1, (SCM x))
 {
-  if (!NUMBERP(n) || COMPLEXP(n)) error_not_a_real_number(n);
-  if (EXACTP(n)) n = exact2inexact(n);
-  return decode(n);
+  if (!NUMBERP(x) || COMPLEXP(x)) error_not_a_real_number(x);
+  if (EXACTP(x)) x = exact2inexact(x);
+  return decode(x);
 }
 
 /*
@@ -4599,6 +5434,7 @@ int STk_init_number(void)
   STk_NaN   = strtod("NAN", NULL); // FIXME: use make_nan(0, 1, 0)?
 
   /* Other useful "constants" */
+  half             = Cmake_rational(MAKE_INT(1), MAKE_INT(2));
   complex_i        = make_complex(MAKE_INT(0),MAKE_INT(1));
   rational_epsilon = div2(inexact2exact(double2real(STk_dbl_true_min())),
                           MAKE_INT(2));
@@ -4694,6 +5530,7 @@ int STk_init_number(void)
 
   ADD_PRIMITIVE(square);
   ADD_PRIMITIVE(sqrt);
+  ADD_PRIMITIVE(exact_int_sqrt);
   ADD_PRIMITIVE(expt);
 
 

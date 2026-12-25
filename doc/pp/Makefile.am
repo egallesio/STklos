@@ -28,7 +28,7 @@ extradoc: pdf
 ../HTML/$(SAMPLE): Resources/mymd-prelude.templ  Resources/mymd-postlude.templ \
                    Resources/pp-demo.md
 	mkdir -p ../HTML
-	(cd Resources; ./build-pp-demo.sh)
+	(cd Resources && ./build-pp-demo.sh)
 
 # ----------------------------------------------------------------------
 ../PDF/$(PDF): tmp-pdf.txt
@@ -53,3 +53,4 @@ clean:
 distclean: clean
 	rm -f ../HTML/$(HTMLMAIN) ../HTML/$(SAMPLE)
 	rm -f ../PDF/$(PDF) ../PDF/$(SAMPLE)
+	rm -f ./Makefile

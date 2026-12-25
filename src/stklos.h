@@ -1,7 +1,7 @@
 /*
  * stklos.h     -- stklos.h
  *
- * Copyright © 1999-2024 Erick Gallesio <eg@stklos.net>
+ * Copyright © 1999-2026 Erick Gallesio <eg@stklos.net>
  *
  *
  * This program is free software; you can redistribute it and/or modify
@@ -31,6 +31,17 @@
 extern "C"
 {
 #endif
+
+#define _DEFAULT_SOURCE
+#define _XOPEN_SOURCE 500
+#define _SVID_SOURCE
+#define _POSIX_C_SOURCE 199309L
+#ifdef __APPLE__
+  #ifndef _DARWIN_C_SOURCE
+    #define _DARWIN_C_SOURCE 1 /* otherwise strnprintf is not defined in <stdio.h> */
+  #endif
+#endif
+
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,8 +164,11 @@ extern "C"
 // struct GC_prof_stats_s;
 // GC_API size_t GC_CALL GC_get_prof_stats(struct GC_prof_stats_s *,
 //                                         size_t /* stats_sz */);
+// For allocating list (fast)
+// GC_API GC_ATTR_MALLOC void * GC_CALL GC_malloc_many(size_t lb);
 
-  /* Scheme interface. *** THIS IS THE INTERFACE TO USE ***  */
+
+/* Scheme interface. *** THIS IS THE INTERFACE TO USE ***  */
 
 #define STk_must_malloc(size)                                           \
   ((STk_count_allocations)? STk_count_malloc(size): GC_MALLOC(size))
@@ -169,7 +183,9 @@ extern "C"
                                             0, 0, 0)
 #define STk_gc()                        GC_gcollect()
 #define STk_gc_base(ptr)                GC_base(ptr)
+#define STk_must_malloc_many(size)      GC_malloc_many(size)
 
+void* STk_must_malloc_cell(size_t size);
 void STk_gc_init(void);
 
 
@@ -192,10 +208,10 @@ typedef enum {
   tc_subr3, tc_subr4, tc_subr5, tc_subr01, tc_subr12,                   /* 15 */
   tc_subr23, tc_subr34, tc_vsubr, tc_apply, tc_vector,                  /* 20 */
   tc_uvector, tc_hash_table, tc_port, tc_frame, tc_next_method,         /* 25 */
-  tc_promise, tc_regexp, tc_process, tc_continuation, tc_values,        /* 30 */
+  tc_promise, tc_regexp, tc_process, tc_continuation, tc_syntax,        /* 30 */
   tc_parameter, tc_socket, tc_struct_type, tc_struct, tc_thread,        /* 35 */
   tc_mutex, tc_condv, tc_box, tc_ext_func, tc_pointer,                  /* 40 */
-  tc_callback, tc_syntax,                                               /* 45 */
+  tc_callback, tc_icall, tc_environment,                                /* 45 */
   tc_last_standard /* must be last as indicated by its name */
 } type_cell;
 
@@ -235,10 +251,10 @@ typedef struct {
 #define STYPE(x)                (BOXED_OBJP(x)? BOXED_TYPE(x): tc_not_boxed)
 
 
-#define NEWCELL(_var, _type)    do{                                             \
-        _var = (SCM) STk_must_malloc(sizeof(struct CPP_CONCAT(_type,_obj)));    \
-        BOXED_TYPE(_var) = CPP_CONCAT(tc_, _type);                              \
-        BOXED_INFO(_var) = 0;                                                   \
+#define NEWCELL(_var, _type)    do{                                               \
+        _var = (SCM) STk_must_malloc_cell(sizeof(struct CPP_CONCAT(_type,_obj))); \
+        BOXED_TYPE(_var) = CPP_CONCAT(tc_, _type);                                \
+        BOXED_INFO(_var) = 0;                                                     \
         }while(0)
 
 #define NEWCELL_WITH_LEN(_var, _type, _len)     do{     \
@@ -253,38 +269,79 @@ typedef struct {
         BOXED_INFO(_var) = 0;                           \
         }while(0)
 
-  /*
-   * PRIMITIVES
-   *
-   * Primitives are defined with the macro DEFINE_PRIMITIVE. An example of
-   * usage of this  macro is given below:
-   *    DEFINE_PRIMITIVE("pair?", pairp, subr1, (SCM obj)) {
-   *       <body>
-   *    }
-   * It will be expansed in
-   *    SCM STk_pairp(SCM obj);
-   *    static struct obj_primitive obj_pairp = { "pair?", tc_subr1, STk_pairp};
-   *    SCM STk_pairp(SCM obj){
-   *      <body>
-   *    }
+
+#if __STDC_VERSION__ >= 202311L
+  /* Gcc 15+ uses by default -stdc=gnu23 (that is an adapration of C23), where
+   * we cannot declare t_subrptr as a "SCM (*)()" which is equivalent to a
+   * SCM (*)(void).
    */
+  typedef SCM (*t_subrptr)(...);
+#else
+  typedef SCM (*t_subrptr)();
+#endif
+
 
 struct primitive_obj {
   stk_header header;
   char *name;
-  SCM (*code)();
+  t_subrptr code;
+  char *C_parameters;
   SCM plist;
 };
 
 #define PRIMITIVE_NAME(p)       (((struct primitive_obj *) (p))->name)
 #define PRIMITIVE_FUNC(p)       (((struct primitive_obj *) (p))->code)
+#define PRIMITIVE_CPARAM(p)     (((struct primitive_obj *) (p))->C_parameters)
 #define PRIMITIVE_PLIST(p)      (((struct primitive_obj *) (p))->plist)
 
+/*
+ * DEFINE_PRIMITIVE:
+ *
+ * # USAGE:
+ *
+ * DEFINE_PRIMITIVE("scheme-name", _cname, _type, parameters) {
+ *  ... code ...
+ * }
+ *
+ * This will create a Scheme primitive.
+ * - in Scheme, the name will be "scheme-name".
+ * - in C, the name will be "STk_cname" (yes the name given is prepended with "STk_")
+ * - the subroutine _type determines the number of arguments:
+ *   + subr0, subr1, ... subr5 are subroutines with 0, .., 5 arguments
+ *   + subr01, subr12, subr23, subr34 are subroutines with 0, 1, 2, 3, 4 arguments,
+ *     and one optional extra argument.
+ *   + vsubr is a procedure with variable number of arguments.
+ * - the argument list has the obvious meaning
+ *
+ * # IMPLEMENTATION: HOW THE PRE-PROCESSOR TRANSLATES THIS
+ *
+ * Best explained with an example:
+ *
+ *   DEFINE_PRIMITIVE("name", nom, subr2, (SCM x, SCM y)) {
+ *     return NULL;
+ *   }
+ *
+ * Will be translated into:
+ *
+ *   SCM STk_nom (SCM x, SCM y);
+ *   struct primitive_obj STk_o_nom = {
+ *        {tc_subr2, 0}, "nome", (t_subrptr) STk_nom, STk_nil
+ *   };
+ *   SCM STk_nom (SCM x, SCM y) { return NULL; }
+ *
+ * The above three lines are:
+ * 1. The prototype of STk_nom
+ * 2. A static structure that holds information on the procedure (its arity,
+ *     its Scheme name, and a pointer to the code)
+ * 3. The C function itself, implementing the procedure.
+ *
+ */
 #define DEFINE_PRIMITIVE(_sname, _cname, _type, _params)        \
   SCM CPP_CONCAT(STk_, _cname) _params;                         \
   struct primitive_obj CPP_CONCAT(STk_o_, _cname) = {           \
         {CPP_CONCAT(tc_, _type), 0},                            \
-        _sname, CPP_CONCAT(STk_, _cname), STk_nil};             \
+        _sname, (t_subrptr)CPP_CONCAT(STk_, _cname),            \
+        #_params, STk_nil};                                     \
   SCM CPP_CONCAT(STk_, _cname) _params
 
 #define EXTERN_PRIMITIVE(_sname, _cname, _type, _params)        \
@@ -296,8 +353,11 @@ struct primitive_obj {
 #define ENTER_PRIMITIVE(x)     /* here for compability with pre 0.62 version */
 #define THE_PRIMITIVE(_name)   ((SCM) CPP_CONCAT(&STk_o_, _name))
 #define ADD_PRIMITIVE(_name)   STk_add_primitive(CPP_CONCAT(&STk_o_, _name))
+#define ADD_PRIMITIVE_ARGS(_name,_args) \
+            STk_add_primitive_args(CPP_CONCAT(&STk_o_, _name), \
+                                   " " _args " ") // spaces to know args were given
 #define ADD_PRIMITIVE_IN_MODULE(_name, _mod) \
-                 STk_add_primitive_in_module(CPP_CONCAT(&STk_o_, _name), _mod)
+            STk_add_primitive_in_module(CPP_CONCAT(&STk_o_, _name), _mod)
 
 /*
   ------------------------------------------------------------------------------
@@ -373,6 +433,8 @@ int STk_init_box(void);
 #define CHARACTER_VAL(n)  ((AS_LONG(n) >> 3))
 #define CHARACTERP(n)     ((AS_LONG(n) & 7) == 6)
 
+EXTERN_PRIMITIVE("char-alphabetic?", char_isalpha, subr1, (SCM c));
+
 typedef uint32_t utf8_char;
 
 /* Simple  character conversion functions */
@@ -380,11 +442,17 @@ utf8_char STk_to_upper(utf8_char c);
 utf8_char STk_to_lower(utf8_char c);
 utf8_char STk_to_fold(utf8_char c);
 
+/* Full  character conversion functions */
+int STk_full_lower(utf8_char in, utf8_char res[3]);
+int STk_full_upper(utf8_char in, utf8_char res[3]);
+int STk_full_fold(utf8_char in, utf8_char res[3]);
+
+int STk_char_whitespacep(utf8_char ch);
+
 char *STk_char2string(int c);
 int STk_string2char(char *s);
 int STk_init_char(void);
 
-int STk_valid_utf8_char_codep(utf8_char ch, utf8_char table[], int len);
 
 /*
   ------------------------------------------------------------------------------
@@ -401,6 +469,7 @@ SCM STk_make_C_cond(SCM type, int nargs, ...);
 EXTERN_PRIMITIVE("make-condition-type", make_cond_type, subr3,
                  (SCM name, SCM parent, SCM slots));
 EXTERN_PRIMITIVE("raise", raise, subr1, (SCM obj));
+EXTERN_PRIMITIVE("condition-has-type?", cond_has_typep, subr2, (SCM c, SCM t));
 
 SCM STk_defcond_type(char *name, SCM parent, SCM slots, SCM module);
 SCM STk_condition_type_is_a(SCM type, SCM t);
@@ -454,7 +523,8 @@ int STk_init_cpointer(void);
 
 
 void *STk_find_external_function(char *path, char *fname, int error_if_absent);
-SCM STk_load_object_file(SCM f, char *fname);
+void *STk_external_symbol_exists(char *symbol);
+SCM STk_load_object_file(SCM f, char *fname, SCM env);
 SCM STk_info_object_file(char *fname);
 
 /*
@@ -504,10 +574,10 @@ struct frame_obj {
 
 #define MODULE_CONST            (1 << 0)
 
-/* modules are defined in env.c but are private */
+/* modules and environments are defined in env.c but are private */
 #define MODULEP(p)              (BOXED_TYPE_EQ((p), tc_module))
+#define ENVIRONMENTP(p)         (BOXED_TYPE_EQ((p), tc_environment))
 
-SCM STk_make_frame(int len);
 SCM STk_clone_frame(SCM f);
 
 SCM STk_lookup(SCM symbol, SCM env, SCM *ref, int err_if_unbound);
@@ -523,6 +593,8 @@ extern SCM STk_STklos_module;
 EXTERN_PRIMITIVE("%create-module", create_module, subr1, (SCM name));
 EXTERN_PRIMITIVE("current-module", current_module, subr0, (void));
 EXTERN_PRIMITIVE("%select-module", select_module, subr1, (SCM module));
+EXTERN_PRIMITIVE("symbol-value", symbol_value, subr23,
+                 (SCM symbol, SCM module, SCM default_value));
 
 void STk_export_all_symbols(SCM module);
 
@@ -572,8 +644,21 @@ int STk_init_extend(void);
   ----
   ------------------------------------------------------------------------------
 */
+enum f_codes {
+  f_void,      f_char,      f_schar,     f_uchar,
+  f_short,     f_ushort,    f_int,       f_uint,
+  f_long,      f_ulong,     f_longlong,  f_ulonglong,
+  f_int8,      f_uint8,     f_int16,     f_uint16,
+  f_int32,     f_uint32,    f_int64,     f_uint64,
+  f_float,     f_double,    f_boolean,   f_obj,
+  f_pointer,   f_string,
+  f_last    /* MUST be the last item of the enum */
+};
+
+int STk_C_type2number(SCM key);
 SCM STk_call_ext_function(SCM fct, int argc, SCM *argv);
 SCM STk_ext_func_name(SCM fct);
+
 int STk_init_ffi(void);
 
 
@@ -595,6 +680,18 @@ int STk_init_fixnum(void);
 
 /* TAG_FIXNUM forces a fixnum tag on x. */
 #define TAG_FIXNUM(x)      ((UNTAG(x)) | 1)
+
+
+/*
+  ------------------------------------------------------------------------------
+  ----
+  ----                           I C A L L . C
+  ----
+  ------------------------------------------------------------------------------
+*/
+  SCM STk_get_icall(SCM name);   // get back an already existing internal call
+int STk_init_icall(void);
+
 
 /*
   ------------------------------------------------------------------------------
@@ -676,6 +773,8 @@ SCM STk_append2(SCM l1, SCM l2);
 SCM STk_dappend2(SCM l1, SCM l2);       /* destructive append */
 SCM STk_dremq(SCM obj, SCM list);       /* destructive remove with eq? */
 SCM STk_econs(SCM car, SCM cdr, char *file, int line, int pos);
+SCM STk_C_make_list(int n, SCM init);  /* GC friendly list allocation */
+SCM STk_list_type_and_length(SCM l, int *len);
 
 EXTERN_PRIMITIVE("cons", cons, subr2, (SCM x, SCM y));
 EXTERN_PRIMITIVE("car", car, subr1, (SCM x));
@@ -723,6 +822,7 @@ void *STk_count_malloc(size_t size);
 void* STk_count_malloc_atomic(size_t size);
 char *STk_strdup(const char *s);
 void STk_add_primitive(struct primitive_obj *o);
+void STk_add_primitive_args(struct primitive_obj *o, char* args);
 void STk_add_primitive_in_module(struct primitive_obj *o, SCM module);
 SCM STk_eval_C_string(const char *str, SCM module);
 SCM STk_read_from_C_string(const char *str);
@@ -755,6 +855,7 @@ int STk_init_misc(void);
 
 long STk_integer_value(SCM x); /* Returns LONG_MIN if not representable as long */
 unsigned long STk_uinteger_value(SCM x); /* Returns ULONG_MAX if not an ulong */
+
 
   /****
    **** Real
@@ -793,9 +894,6 @@ struct rational_obj {
 #define RATIONAL_NUM(p)         (((struct rational_obj *) (p))->num)
 #define RATIONAL_DEN(p)         (((struct rational_obj *) (p))->den)
 #define RATIONALP(p)            (BOXED_TYPE_EQ((p), tc_rational))
-#define EXACT_RATIONALP(p)      (RATIONALP(p)             && \
-                                 !REALP(RATIONAL_NUM(p))  && \
-                                 !REALP(RATIONAL_DEN(p)))
 
   /****
    **** Complex
@@ -811,6 +909,8 @@ struct complex_obj {
 #define EXACT_COMPLEXP(p)       (COMPLEXP(p)              && \
                                  !REALP(COMPLEX_REAL(p))  && \
                                  !REALP(COMPLEX_IMAG(p)))
+
+EXTERN_PRIMITIVE("make-rectangular", make_rectangular, subr2, (SCM r, SCM i));
 
 
   /****
@@ -855,7 +955,7 @@ int    STk_init_number(void);
 
 #define NUMBERP(x)      (INTP(x) || BIGNUMP(x) || REALP(x) || RATIONALP(x) || \
                          COMPLEXP(x))
-#define EXACTP(x)       (INTP(x) || BIGNUMP(x) || EXACT_RATIONALP(x) || \
+#define EXACTP(x)       (INTP(x) || BIGNUMP(x) || RATIONALP(x) || \
                          EXACT_COMPLEXP(x))
 
 /*
@@ -926,7 +1026,6 @@ struct port_obj {
   char *filename;               /* File name (for file port, a const otherwise) */
   int  line;                    /* Line number  (unused when writing) */
   int  pos;                     /* position from the start of file */
-  int  keyword_colon_pos;       /* position of the ':' in keywords */
   SCM  close_hook;              /* hook called when a file is closed */
 
   /* virtual functions (in the object 'cause the # of ports should be low ) */
@@ -968,7 +1067,6 @@ struct port_obj {
 #define PORT_LINE(x)       (((struct port_obj *) (x))->line)
 #define PORT_POS(x)        (((struct port_obj *) (x))->pos)
 #define PORT_FNAME(x)      (((struct port_obj *) (x))->filename)
-#define PORT_KW_COL_POS(x) (((struct port_obj *) (x))->keyword_colon_pos)
 #define PORT_CLOSEHOOK(x)  (((struct port_obj *) (x))->close_hook)
 
 #define PORT_PRINT(x)     (((struct port_obj *) (x))->print_it)
@@ -1010,6 +1108,9 @@ struct port_obj {
 #define PORT_CASE_SENSITIVEP(x) (PORT_FLAGS(x) & PORT_CASE_SENSITIVE)
 #define PORT_BINARYP(x)         (PORT_FLAGS(x) & PORT_BINARY)
 #define PORT_TEXTUALP(x)        (PORT_FLAGS(x) & PORT_TEXTUAL)
+
+EXTERN_PRIMITIVE("read", scheme_read, subr01, (SCM port));
+EXTERN_PRIMITIVE("display", display, subr12, (SCM expr, SCM port));
 
 
 /****
@@ -1070,11 +1171,16 @@ int STk_init_vport(void);
  ****/
 EXTERN_PRIMITIVE("close-port", close_port, subr1, (SCM port));
 EXTERN_PRIMITIVE("read-line", read_line, subr01, (SCM port));
+EXTERN_PRIMITIVE("%port-case-sensitive-set!", port_cs_set, subr2,(SCM port,SCM val));
+
 
 void STk_error_bad_port(SCM p);
 void STk_error_bad_file_name(SCM f);
 void STk_error_bad_io_param(char *fmt, SCM p);
 void STk_error_file_name(char *fmt, SCM fn);
+
+SCM STk_current_load_file_and_port(void);
+SCM STk_set_current_load_file_and_port(SCM info);
 
 int STk_init_port(void);
 
@@ -1156,6 +1262,7 @@ struct closure_obj {
 EXTERN_PRIMITIVE("procedure?", procedurep, subr1, (SCM obj));
 EXTERN_PRIMITIVE("%procedure-arity", proc_arity, subr1, (SCM proc));
 
+void STk_print_primitive(SCM proc, SCM port);
 
 SCM STk_make_closure(STk_instr *code, int size, int arity, SCM *cst, SCM env);
 int STk_init_proc(void);
@@ -1173,9 +1280,11 @@ SCM   STk_read(SCM port, int case_significant);
 SCM   STk_read_constant(SCM port, int case_significant);
 char *STk_quote2str(SCM symb);
 int   STk_init_reader(void);
-int   STk_keyword_colon_convention(void); // pos. of ':' in symbol to make a  keyword
+
 void STk_add_uvector_reader_tag(const char *tag); // to add #s8(..), #u16(...) ...
-extern int STk_read_case_sensitive;
+void STk_del_uvector_reader_tag(const char *tag); // to invalidate them
+void STk_set_port_case_sensitivity(SCM port, int sensitive);
+
 
 
 /*
@@ -1244,7 +1353,7 @@ struct string_obj {
 #define STRING_MONOBYTE(str)    (STRING_LENGTH(str) == STRING_SIZE(str))
 
 SCM STk_makestring(int len, const char *init);
-SCM STk_Cstring2string(const char *str);           /* Embed a C string in Scheme world  */
+SCM STk_Cstring2string(const char *str);      /* Embed a C string in Scheme world  */
 
 EXTERN_PRIMITIVE("string=?", streq, subr2, (SCM s1, SCM s2));
 EXTERN_PRIMITIVE("string-ref", string_ref, subr2, (SCM str, SCM index));
@@ -1279,6 +1388,7 @@ struct symbol_obj {
 
 #define SYMBOL_NEEDS_BARS       (1 << 0)        /* Info flag */
 #define SYMBOL_HAS_UPPER        (1 << 1)
+#define SYMBOL_UNINTERNED       (1 << 2)
 
 EXTERN_PRIMITIVE("string->symbol", string2symbol, subr1, (SCM string));
 
@@ -1324,8 +1434,6 @@ EXTERN_PRIMITIVE("exit", exit, subr01, (SCM retcode));
   ------------------------------------------------------------------------------
 */
 EXTERN_PRIMITIVE("current-thread", current_thread, subr0, (void));
-
-void STk_thread_inc_allocs(SCM thr, size_t size);
 
 int STk_init_threads(int stack_size, void *start_stack);
 int STk_init_mutexes(void);
@@ -1463,7 +1571,7 @@ SCM STk_values2vector(SCM obj, SCM vect);
 EXTERN_PRIMITIVE("values", values, vsubr, (int argc, SCM *argv));
 EXTERN_PRIMITIVE("%vm-backtrace", vm_bt, subr0, (void));
 
-SCM STk_load_bcode_file(SCM f);
+SCM STk_load_bcode_file(SCM f, SCM env);
 int STk_load_boot(char *s);
 int STk_boot_from_C(void);
 SCM STk_execute_C_bytecode(SCM consts, STk_instr *instr);

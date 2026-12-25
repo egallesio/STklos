@@ -2,7 +2,7 @@
  *
  * h a s h  . c                 -- Hash Tables (mostly SRFI-69)
  *
- * Copyright © 1994-2024 Erick Gallesio <eg@stklos.net>
+ * Copyright © 1994-2026 Erick Gallesio <eg@stklos.net>
  *
  +=============================================================================
  ! This code is a rewriting of the file tclHash.c of the Tcl
@@ -111,7 +111,12 @@ static unsigned long hash_scheme_string(SCM str)
  * sxhash calculates a "universal" hash value à la CL sxhash  function
  *
  */
-static unsigned long sxhash(SCM obj)
+#define MAX_SXHASH_CYCLES  1000 //used to avoid loops on shared structures
+
+int cpt;
+
+
+static unsigned long sxhash(SCM obj, unsigned long *cpt)
 {
   unsigned long h;
   SCM tmp;
@@ -120,29 +125,36 @@ static unsigned long sxhash(SCM obj)
   if (!BOXED_OBJP(obj)) return (AS_LONG(obj) >> 2);
 
   switch (BOXED_TYPE(obj)) {
-    case tc_cons:       h = sxhash(CAR(obj));
-                        for(tmp=CDR(obj); CONSP(tmp); tmp=CDR(tmp))
-                          h = HASH_WORD(h, sxhash(CAR(tmp)));
-                        h = HASH_WORD(h, sxhash(tmp));
-                        return h;
-    case tc_bignum:     return sxhash(STk_number2string(obj, MAKE_INT(16)));
+    case tc_cons:       if (++(*cpt) > MAX_SXHASH_CYCLES) return 0UL;
+                        h = HASH_WORD(sxhash(CAR(obj), cpt), *cpt);
+
+                        for(tmp=CDR(obj); CONSP(tmp); tmp=CDR(tmp)) {
+                          if (++(*cpt) > MAX_SXHASH_CYCLES) break;
+                          h = HASH_WORD(h, sxhash(CAR(tmp), cpt));
+                        }
+
+                        return  HASH_WORD(h, sxhash(tmp, cpt));
+    case tc_bignum:     return sxhash(STk_number2string(obj, MAKE_INT(16)), cpt);
     case tc_real:       return (unsigned long) REAL_VAL(obj);
-    case tc_rational:   return HASH_WORD(sxhash(RATIONAL_NUM(obj)),
-                                         sxhash(RATIONAL_DEN(obj)));
-    case tc_complex:    return HASH_WORD(sxhash(COMPLEX_REAL(obj)),
-                                         sxhash(COMPLEX_IMAG(obj)));
+    case tc_rational:   return HASH_WORD(sxhash(RATIONAL_NUM(obj), cpt),
+                                         sxhash(RATIONAL_DEN(obj), cpt));
+    case tc_complex:    return HASH_WORD(sxhash(COMPLEX_REAL(obj), cpt),
+                                         sxhash(COMPLEX_IMAG(obj), cpt));
     case tc_symbol:     return hash_string(SYMBOL_PNAME(obj));
     case tc_keyword:    return hash_string(KEYWORD_PNAME(obj));
     case tc_string:     return hash_scheme_string(obj);
-    case tc_vector:     h = 0;
-                        for (i=VECTOR_SIZE(obj)-1; i >= 0; i--)
-                          h = HASH_WORD(h, sxhash(VECTOR_DATA(obj)[i]));
+    case tc_vector:     h = HASH_WORD(VECTOR_SIZE(obj), *cpt);
+                        for (i = VECTOR_SIZE(obj) - 1; i >= 0; i--) {
+                          if (++(*cpt) > MAX_SXHASH_CYCLES) break;
+                          h = HASH_WORD(h, sxhash(VECTOR_DATA(obj)[i], cpt));
+                        }
                         return h;
-    case tc_uvector:    h = UVECTOR_TYPE(obj);     /* start with some "entropy" */
-                        for (long i=UVECTOR_SIZE(obj)-1; i >= 0; i--)
-                          h = HASH_WORD(h, sxhash(STk_uvector_get(obj, i)));
+    case tc_uvector:    h = HASH_WORD(VECTOR_SIZE(obj), *cpt + UVECTOR_TYPE(obj));
+                        for (long i=UVECTOR_SIZE(obj)-1; i >= 0; i--) {
+                          if (++(*cpt) > MAX_SXHASH_CYCLES) break;
+                          h = HASH_WORD(h, sxhash(STk_uvector_get(obj, i), cpt+1));
+                        }
                         return h;
-
     default:            /* A complex type (STklos object, user defined type,
                          * hashtable...). In this case we return the type of the
                          * object. This is very inefficient, but it should be
@@ -470,8 +482,8 @@ DEFINE_PRIMITIVE("%make-hash-table", make_hash, subr2, (SCM compar, SCM hashfct)
     /* See if comparison function is 'eq?' or 'string?'.
      * If so, we implement the hash table in the most efficient way.
      */
-    if (PRIMITIVE_FUNC(compar) == STk_eq)    type = hash_eqp;
-    if (PRIMITIVE_FUNC(compar) == STk_streq) type = hash_stringp;
+    if (PRIMITIVE_FUNC(compar) == (t_subrptr) STk_eq)    type = hash_eqp;
+    if (PRIMITIVE_FUNC(compar) == (t_subrptr) STk_streq) type = hash_stringp;
   }
 
   NEWCELL(z, hash_table);
@@ -485,7 +497,8 @@ DEFINE_PRIMITIVE("%make-hash-table", make_hash, subr2, (SCM compar, SCM hashfct)
   return z;
 }
 
-SCM STk_make_basic_hash_table(void) {
+SCM STk_make_basic_hash_table(void)
+{
   SCM z;
 
   NEWCELL(z, hash_table);
@@ -928,7 +941,8 @@ doc>
 */
 DEFINE_PRIMITIVE("hash-table-hash", hash_hash, subr1, (SCM obj))
 {
-  long int x = sxhash(obj);
+  unsigned long cpt = 0;
+  long int x = sxhash(obj, &cpt);
   return STk_long2integer((x < 0) ? -x : x);
 }
 
@@ -994,7 +1008,9 @@ void STk_C_hash_set(struct hash_table_obj *ht, const char *key, void *val)
     if (strcmp(CAR(CAR(l)), key) == 0) break;
 
   if (NULLP(l)) {
-    HASH_BUCKETS(ht)[index] = STk_cons(STk_cons((SCM) key, val), HASH_BUCKETS(ht)[index]);
+    HASH_BUCKETS(ht)
+    [index] = STk_cons(STk_cons((SCM)key, val),
+                       HASH_BUCKETS(ht)[index]);
     HASH_NENTRIES(ht) += 1;
     /* If the table has exceeded a decent size, rebuild it */
     if (HASH_NENTRIES(ht) >= HASH_NEWSIZE(ht))
@@ -1002,6 +1018,24 @@ void STk_C_hash_set(struct hash_table_obj *ht, const char *key, void *val)
   }
   else
     CDR(CAR(l)) = val;
+}
+
+void STk_C_hash_delete(struct hash_table_obj *ht, const char *key)
+{
+  SCM prev, l;
+  int index = hash_string(key) & HASH_MASK(ht);
+
+  for(prev=NULL,l = HASH_BUCKETS(ht)[index]; !NULLP(l); prev=l, l = CDR(l))
+    if (strcmp(CAR(CAR(l)), key) == 0) break;
+
+  if (l) {
+    // key was present
+    if (prev)
+      CDR(prev) = CDR(l);
+    else
+      HASH_BUCKETS(ht)[index] = CDR(l);
+    HASH_NENTRIES(ht) -= 1;
+  }
 }
 
 /*===========================================================================*\

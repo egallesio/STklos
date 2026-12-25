@@ -1,7 +1,7 @@
 ;;;;
 ;;;; test-srfi.stk  -- Test of various SRFIs
 ;;;;
-;;;; Copyright © 2005-2022 Erick Gallesio - I3S-CNRS/ESSI <eg@essi.fr>
+;;;; Copyright © 2005-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -23,7 +23,8 @@
 ;;;;    Creation date:  4-Aug-2005 10:34 (eg)
 ;;;;
 
-(require "srfi-48")   ;; for ~F format
+(require "test")
+(require "srfi/48")   ;; for ~F format
 
 
 (test-section "SRFIs")
@@ -31,7 +32,7 @@
 ;;;
 ;;; Run all the tests in "./srfi" directory
 ;;
-(load "../lib/srfis.stk")
+(load "../etc/srfis.stk")
 
 (define trace-srfi
   (let ((count 0))
@@ -58,7 +59,12 @@
           (trace-srfi nb)
           ;; Require the SRFI by importing it and run its tests
           ;; (require-feature nb)
-          (eval `(import (srfi ,nb)) (current-module))
+          (unless (= nb 101)
+            ;; import the SRFI-n in current module (except SRFI-101 which redefines
+            ;; QUOTE and the basic list primitives).
+            ;; SRFI-101 will be loaded in it own test module to isolate it from the
+            ;; rest of all tests.
+            (eval `(import (srfi ,nb)) (current-module)))
           (load test-file))))))
 
 (trace-srfi #f)

@@ -24,6 +24,8 @@
 #include <stdio.h>
 #include <setjmp.h>
 #include <string.h>
+
+#define NOT_GCBUILD
 #include "private/gc_priv.h"
 
 #ifdef OS2
@@ -60,6 +62,7 @@ struct a_s {
   char * a_b;
 } a;
 
+GC_ATTR_NOINLINE
 word nested_sp(void)
 {
 # if GC_GNUC_PREREQ(4, 0)
@@ -87,7 +90,11 @@ int main(void)
     volatile word sp;
     unsigned ps = GETPAGESIZE();
     JMP_BUF b;
-    register int x = (int)strlen(a_str); /* 1, slightly disguised */
+#   if (!defined(__cplusplus) || __cplusplus < 201703L /* before c++17 */) \
+       && (!defined(__GNUC__) || defined(__OPTIMIZE__))
+      register
+#   endif
+      int x = (int)strlen(a_str); /* 1, slightly disguised */
     static volatile int y = 0;
 
     sp = (word)(&sp);
@@ -98,12 +105,12 @@ int main(void)
     if (nested_sp_fn() < sp) {
       printf("Stack appears to grow down, which is the default.\n");
       printf("A good guess for STACKBOTTOM on this machine is 0x%lx.\n",
-             ((unsigned long)sp + ps) & ~(ps-1));
+             ((unsigned long)sp + ps) & ~(unsigned long)(ps-1));
     } else {
       printf("Stack appears to grow up.\n");
-      printf("Define STACK_GROWS_UP in gc_private.h\n");
+      printf("Define STACK_GROWS_UP in gc_priv.h\n");
       printf("A good guess for STACKBOTTOM on this machine is 0x%lx.\n",
-             ((unsigned long)sp + ps) & ~(ps-1));
+             (unsigned long)sp & ~(unsigned long)(ps-1)); /* round down */
     }
     printf("Note that this may vary between machines of ostensibly\n");
     printf("the same architecture (e.g. Sun 3/50s and 3/80s).\n");
@@ -121,9 +128,9 @@ int main(void)
     (void)SETJMP(b);
     if (y == 1) {
       if (x == 2) {
-        printf("Setjmp-based generic mark_regs code probably won't work.\n");
-        printf("But we rarely try that anymore.  If you have getcontect()\n");
-        printf("this probably doesn't matter.\n");
+        printf("Setjmp-based generic code to push registers probably\n"
+               "will not work. But we rarely try that anymore.\n"
+               "If you have getcontext(), this probably does not matter.\n");
       } else if (x == 1) {
           printf("Setjmp-based register marking code may work.\n");
       } else {

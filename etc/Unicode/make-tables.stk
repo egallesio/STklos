@@ -1,7 +1,7 @@
 ;;;;
 ;;;; make-tables.stk    -- Make UTF-8 tables
 ;;;;
-;;;; Copyright © 2011-2023 Erick Gallesio <eg@stklos.net>
+;;;; Copyright Â© 2011-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -23,52 +23,13 @@
 ;;;;    Creation date: 11-Aug-2011 00:16 (eg)
 ;;;;
 
-(define all          '())
-(define digits       '())
-(define lower        '())
-(define upper        '())
-(define letters      '())
-(define spaces       '())
-(define blanks       '())
-(define folds        '())
-(define symbols      '())
-(define titlecase    '())
-(define puncts       '())  ;; Punctuations
+(define big          '())       ;; The table of all characters
+(define digits       '())       ;; The table of digits values
+(define specials     '())       ;; Special casing
+(define folds        '())       ;; The table of foldings
 
 ;;; ======================================================================
-;;;  print-assoc & print-list
-;;; ======================================================================
-(define (print-assoc lst name)
-  (printf "static struct utf8_conversion_char ~A[] = {\n" name)
-  (for-each (lambda (x)
-              (let ((key (car x))
-                    (value (cdr x)))
-                (if (string? value)
-                    (printf "      { 0x~A,\t 0x~A},\t /* '~A' -> '~A' */\n"
-                            key
-                            value
-                            (integer->char (string->number key 16))
-                            (integer->char (string->number value 16)))
-                    (printf "      { 0x~A,\t ~A},\t /* '~A' */\n"
-                            key value (integer->char (string->number key 16))))))
-            (reverse lst))
-  (printf "};\n")
-  (printf "static int ~A_length = ~A;\n\n" name (length lst)))
-
-(define (print-list lst name)
-  (printf "static utf8_char ~A[] = {" name)
-  (let Loop ((i 0)
-             (l (reverse lst)))
-    (unless (null? l)
-      (when (zero? (modulo i 8))
-        (newline))
-      (printf"  0x~A," (car l))
-      (Loop (+ i 1) (cdr l))))
-  (printf "};\n")
-  (printf "static int ~A_length = ~A;\n\n" name (length lst)))
-
-;;; ======================================================================
-;;; UnicodeData.txt`
+;;; UnicodeData.txt
 ;;; ======================================================================
 (define (split str)                     ;; split a line on the ";"
   (let ((max (string-length str)))
@@ -97,68 +58,124 @@
                  (decomp   (vector-ref res 5))
                  (dvalue   (vector-ref res 6))
                  (up       (vector-ref res 12))
-                 (low      (vector-ref res 13)))
+                 (low      (vector-ref res 13))
+                 (tag      (cond
+                            ((and (string=? category "Lo")
+                                  (or (string-find? "<super>" decomp)
+                                      (string-find? "<sub>"   decomp)))
+                             ;; Letter other which are also lowercase
+                             '_Lo_Ll_)
+                            ((and (string=? category "Cc")
+                                  (member char '(;; Cc + bidir="B"
+                                                 "000A"       ;; LINE FEED (LF)
+                                                 "000D"       ;; CARRIAGE RETURN (CR)
+                                                 "0085"       ;; NEXT LINE (NEL)
+
+                                                 ;; Cc + bidir="S"
+                                                 "0009"       ;; CHARACTER TABULATION
+                                                 "000B"       ;; LINE TABULATION
+
+                                                 ;; Cc + bidir="WS"
+                                                 "000C")))    ;; FORM FEED (FF)
+                             ;; A Control which is a space
+                             '_Cc_Ws_)
+                            (else (symbol-append '_ category '_)))))
+
             ;; (eprintf "res = ~S\n" res)
-            (unless (string=? category "Cs") ;; Not a character: (surrogate pair)
-              (set! all (cons char all)))
 
-            (cond
-              ((equal? category "Lu")                 ;; Letter, Uppercase
-               (let ((v (if (string=? low "") "0" low)))
-                 (set! upper (cons (cons char v) upper))
-                 (set! letters (cons char letters))))
+            ;;Verify that tag is correct
+            (unless (memq tag '(_Lu_ _Ll_ _Lt_ _Mn_ _Mc_ _Me_ _Nd_ _Nl_ _No_ _Zs_
+                                _Zl_ _Zp_ _Cc_ _Cf_ _Cs_ _Co_ _Cn_ _Lm_ _Lo_ _Pc_
+                                _Pd_ _Ps_ _Pe_ _Pi_ _Pf_ _Po_ _Sm_ _Sc_ _Sk_ _So_
+                                ;; STklos fictive categories
+                                _Lo_Ll_ _Cc_Ws_))
+              (die (format "Unknown category (~S) seen in ~S" tag l)))
 
-              ((equal? category "Ll")                  ;; Letter, Lowercase
-               (let ((v (if (string=? up "") "0" up)))
-                 (set! lower (cons (cons char v) lower))
-                 (set! letters (cons char letters))))
+            ;; Register the character in the big table (if it is not a
+            ;; surrogate pair boundary, which are not valid UTF8 characters)
+            (unless (eq? tag '_Cs_)
+              (set! big (cons (list char
+                                    (if (string=? low "") "0" low)
+                                    (if (string=? up  "") "0" up)
+                                    tag)
+                              big)))
 
-              ((equal? category "Lo")                  ;; Letter, Other
-               (when (or (string-find? "<super>" decomp)
-                         (string-find? "<sub>"   decomp))
-                 ;; FIXME: Sufficient?
-                 (set! lower (cons (cons char "0") lower)))
-               (set! letters (cons char letters)))
+            ;; If character is a digit, add it too to the digits table
+            (when (eq? tag '_Nd_)
+              (set! digits
+                     (cons (cons char (string->number dvalue))
+                           digits))))
 
-              ((member category '("Lt" "Lm"))        ;; Titlecase, Modifier
-               (set! letters (cons char letters))
-               (set! titlecase (cons char titlecase)))
+          ;; Analyse next line
+          (Loop (read-line)))))))
 
-              ((member category                      ;; Punctuation
-                       '("Pc" "Pd" "Ps" "Pe" "Pi" "Pf" "Po"))
-               (set! puncts (cons char puncts)))
+(define (write-UnicodeData)
+  ;; Print the tables built when reading UnicodeData.txt
+  (let ((big (sort big (lambda (x y)
+                         (< (string->number (car x) 16)
+                            (string->number (car y) 16))))))
+    ;; ========== print the big table
+    (let ((cpt 0))
+      (printf "static utf8_char big_table[] = {\n")
+      (for-each (lambda (x)
+                  (printf " 0x~a," (car x))
+                  (when (= (modulo cpt 8) 7) (newline))
+                  (set! cpt (fx+ 1 cpt)))
+                big)
+      (printf "};\n")
+      (printf "static int big_table_length = ~a;\n\n" (length big)))
 
-              ((member category                     ;; Symbols
-                        '("Sm" "Sc" "Sk" "So"))
-               (set! symbols (cons char symbols)))
+    ;; print the category table
+    (let ((cpt 0))
+      (printf "// Use a int8_t instead of a utf8_category whose size is int\n")
+      (printf "static int8_t categories[] = {\n")
+      (for-each (lambda (x)
+                  (printf " ~a," (cadddr x))
+                  (when (= (modulo cpt 10) 9) (newline))
+                  (set! cpt (fx+ 1 cpt)))
+                big)
+      (printf "};\n"))
 
-              ((equal? category "Nd")                ;; Digit
-               (set! digits (cons (cons char (string->number dvalue)) digits)))
+    ;; ========== print the digit association list
+    (let ((cpt 0))
+      (printf "static struct utf8_conversion_char digits_table[] = {\n")
+      (for-each (lambda (x)
+                  (printf " {0x~a, 0x~a}," (car x) (cdr x))
+                  (when (= (modulo cpt 5) 4) (newline))
+                  (when (= (modulo cpt 10) 9) (newline))
+                  (set! cpt (fx+ 1 cpt)))
+                (reverse digits))
+      (printf "};\n")
+      (printf "static int digits_table_length = ~a;\n\n" (length digits)))
 
-              ((or (member category                 ;; White Space
-                            '("Zs" "Zl" "Zp"))
-                   (member bidir '("B" "WS" "S")))
-               (set! spaces (cons char spaces))
-               (when (equal? category "Zs")
-                 ;; SRFI-14 differenciates blanks and white spaces
-                 (set! blanks (cons char blanks)))))
+    ;; ========== Print the lower table
+    (let ((cpt 0))
+      (printf "static struct utf8_conversion_char lowers_table[] = {\n")
+      (for-each (lambda (x)
+                  (unless (string=? (cadr x) "0")
+                    ;; We have a lower case in table
+                    (printf " {0x~a, 0x~a}," (car x) (cadr x))
+                    (when (= (modulo cpt 4) 3) (newline))
+                    (set! cpt (fx+ 1 cpt))))
+                  big)
+      (printf "};\n")
+      (printf "static int lowers_table_length = ~a;\n\n" cpt))
 
-            (Loop (read-line)))))
+    ;; ========== Print the lower table
+    (let ((cpt 0))
+      (printf "static struct utf8_conversion_char uppers_table[] = {\n")
+      (for-each (lambda (x)
+                  (unless (string=? (caddr x) "0")
+                    ;; We have a upper case in table
+                    (printf " {0x~a, 0x~a}," (car x) (caddr x))
+                    (when (= (modulo cpt 4) 3) (newline))
+                    (set! cpt (fx+ 1 cpt))))
+                  big)
+      (printf "};\n")
+      (printf "static int uppers_table_length = ~a;\n\n" cpt))
 
-      ;; Print hash-tables
-      (printf "#ifndef BASE_CHAR_SET\n")
-          (print-assoc upper   "upper_table")
-          (print-assoc lower   "lower_table")
-          (print-assoc digits   "digits_table")
-          (print-list letters   "letters_table")
-          (print-list spaces    "spaces_table")
-      (printf "#else\n")
-          (print-list all       "all_table")
-          (print-list puncts    "puncts_table")
-          (print-list symbols   "symbols_table")
-          (print-list titlecase "titlecase_table")
-          (print-list blanks    "blanks_table")
-      (printf "#endif // ifndef BAS_CHAR_SET\n"))))
+  ))
+
 
 
 
@@ -173,28 +190,109 @@
         (cond
           ((eof-object? l)
            'nothing)
+
+          ((or (zero? (string-length l)) (char=? (string-ref l 0) #\#))
+           ;; This is a comment line
+           (Loop (read-line)))
+
+          (else
+           (let* ((res (regexp-match "^([0-9A-Fa-f]+); (.); ([0-9A-Fa-f ]+);" l))
+                  (from (cadr res))
+                  (type (caddr res))
+                  (to   (cadddr res)))
+             ;; (printf "From = ~S to = ~S type = ~S\n" from to type)
+             (when (member type '("C" "S"))
+               (set! folds (cons (cons from to) folds)))
+             (Loop (read-line)))))))))
+
+(define (write-CaseFolding)
+  (printf "static struct utf8_conversion_char fold_table[] = {\n")
+  (let ((cpt 0))
+    (for-each (lambda (x)
+                (printf " { 0x~a, 0x~a}," (car x) (cdr x))
+                (when (= (modulo cpt 4) 3) (newline))
+                (set! cpt (fx+ 1 cpt)))
+              (reverse folds)))
+  (printf "};\n")
+  (printf "static int fold_table_length = ~A;\n\n" (length folds)))
+
+
+;;; ======================================================================
+;;;  SpecialCasing.txt
+;;; ======================================================================
+(define (read-SpecialCasing)
+   (with-input-from-file "SpecialCasing.txt"
+     (lambda ()
+       (let Loop ((l (read-line)))
+         ;(printf "Line = ~S\n" l)
+         (cond
+          ((eof-object? l)
+           'nothing)
           ((or (zero? (string-length l)) (char=? (string-ref l 0) #\#))
            ;; This is a comment line
            (Loop (read-line)))
           (else
-           (let* ((res (regexp-match "^([0-9A-Fa-f]+); (.); ([0-9A-Fa-f]+)" l))
-                  (from (cadr res))
-                  (type (caddr res))
-                  (to   (cadddr res)))
-             ;;(printf "From = ~S to = ~S type = ~S\n" from to type)
-             (when (member type '("C" "S"))
-               (let ((low (assoc from lower)))
-                 (unless (and low (string=? (cdr low) to))
-                   (set! folds (cons (cons from to) folds)))))
-             (Loop (read-line))))))
-      (printf "#ifndef BASE_CHAR_SET\n")
-      (print-assoc folds "fold_table")
-      (printf "#endif\n"))))
+           (let* ((fields (string-split l ";")))
+             (when (= (length fields) 5)
+               ;; We keep only the lines with 5 fields (the other ones contains
+               ;; a condition list which explain some context condition). They
+               ;; are not used for STklos.
+               (set! specials (cons fields  specials)))
+
+             (Loop (read-line)))))))))
 
 
+(define (write-SpecialCasing)
+  (let ((specials (sort specials
+                        (lambda (x y) (string<? (car x) (car y))))))
+    (printf "static struct utf8_special_casing specials[] = {\n")
+    (for-each (lambda (x)
+                ;; print the key
+                (printf " /* ~a */ {0x~A, "
+                        (integer->char (string->number (car x) 16))
+                        (car x))
+
+                ;; print the lower char. For #\x130, Unicode table provides a
+                ;; two letters lower. However, this special case will be treated
+                ;; specially in the conversion functions of char.c
+                (let ((fields (string-split (cadr x))))
+                  (printf "0x~A, " (car fields)))
+
+                ;; print the title array
+                (let ((fields (string-split (caddr x))))
+                  (printf "{0x~A, 0x~A, 0x~A},"
+                          (car fields)
+                          (if (>= (length fields) 2) (cadr fields) "0000")
+                          (if (=  (length fields) 3) (caddr fields) "0000")))
+
+                ;; print the upper array
+                (let ((fields (string-split (cadddr x))))
+                  (printf " {0x~A, 0x~A, 0x~A}"
+                          (car fields)
+                          (if (>= (length fields) 2) (cadr fields) "0000")
+                          (if (=  (length fields) 3) (caddr fields) "0000")))
+
+                (printf "},\n"))
+              specials)
+
+    (printf "};\n")
+    (printf "static int specials_length = ~A;\n" (length specials))))
+
+
+
+;;; ======================================================================
+;;;  Main
+;;; ======================================================================
 (define (main argv)
+  ;; Read the Unicode files
+  (read-UnicodeData)
+  (read-CaseFolding)
+  (read-SpecialCasing)
+
+  ;; Write the built tables
   (with-output-to-file "../../src/utf8-tables.inc"
     (lambda ()
       (printf "/* WARNING: This file was generated!!! Do not modify it. -*- mode: c -*- */\n\n")
-      (read-UnicodeData)
-      (read-CaseFolding))))
+      (write-UnicodeData)
+      (write-CaseFolding)
+      (write-SpecialCasing))))

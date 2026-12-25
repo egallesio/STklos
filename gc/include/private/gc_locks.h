@@ -3,7 +3,7 @@
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1996-1999 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 1999 by Hewlett-Packard Company. All rights reserved.
- *
+ * Copyright (c) 2008-2024 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -37,19 +37,19 @@
 
 #  ifdef PCR
      GC_EXTERN PCR_Th_ML GC_allocate_ml;
-#    if defined(CPPCHECK)
-#      define DCL_LOCK_STATE /* empty */
-#    else
-#      define DCL_LOCK_STATE \
-         PCR_ERes GC_fastLockRes; PCR_sigset_t GC_old_sig_mask
-#    endif
 #    define UNCOND_LOCK() PCR_Th_ML_Acquire(&GC_allocate_ml)
 #    define UNCOND_UNLOCK() PCR_Th_ML_Release(&GC_allocate_ml)
+#    ifdef GC_ASSERTIONS
+#      define SET_LOCK_HOLDER() (void)0
+#    endif
 #  elif defined(NN_PLATFORM_CTR) || defined(NINTENDO_SWITCH)
-      extern void GC_lock(void);
-      extern void GC_unlock(void);
-#     define UNCOND_LOCK() GC_lock()
-#     define UNCOND_UNLOCK() GC_unlock()
+     extern void GC_lock(void);
+     extern void GC_unlock(void);
+#    define UNCOND_LOCK() GC_lock()
+#    define UNCOND_UNLOCK() GC_unlock()
+#    ifdef GC_ASSERTIONS
+#      define SET_LOCK_HOLDER() (void)0
+#    endif
 #  endif
 
 #  if (!defined(AO_HAVE_test_and_set_acquire) || defined(GC_RTEMS_PTHREADS) \
@@ -149,10 +149,7 @@
       /* significant wasted time.  We thus rely mostly on queued locks. */
 #     undef USE_SPIN_LOCK
 #     define USE_SPIN_LOCK
-      GC_EXTERN volatile AO_TS_t GC_allocate_lock;
       GC_INNER void GC_lock(void);
-        /* Allocation lock holder.  Only set if acquired by client through */
-        /* GC_call_with_alloc_lock.                                        */
 #     ifdef GC_ASSERTIONS
 #        define UNCOND_LOCK() \
               { GC_ASSERT(I_DONT_HOLD_LOCK()); \
@@ -199,6 +196,7 @@
 #    endif /* USE_PTHREAD_LOCKS */
 #    ifdef GC_ASSERTIONS
        GC_EXTERN unsigned long GC_lock_holder;
+       /* The allocator lock holder.    */
 #      define SET_LOCK_HOLDER() \
                 GC_lock_holder = NUMERIC_THREAD_ID(pthread_self())
 #      define UNSET_LOCK_HOLDER() GC_lock_holder = NO_THREAD

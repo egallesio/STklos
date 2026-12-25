@@ -3,7 +3,7 @@
  * Copyright (c) 1991-1995 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1996-1999 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 1999 by Hewlett-Packard Company.  All rights reserved.
- * Copyright (c) 2008-2021 Ivan Maidanski
+ * Copyright (c) 2008-2025 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -74,7 +74,8 @@
 # include <errno.h>
 #endif
 
-#ifdef DARWIN
+#if defined(DARWIN) && !defined(DYNAMIC_LOADING) \
+    && !defined(GC_DONT_REGISTER_MAIN_STATIC_DATA)
   /* for get_etext and friends */
 # include <mach-o/getsect.h>
 #endif
@@ -135,7 +136,7 @@
 /* and/or to find the register backing store base (IA64).  Do it once   */
 /* here.                                                                */
 
-#ifdef THREADS
+#ifndef SINGLE_THREADED_PROCESS
   /* Determine the length of a file by incrementally reading it into a  */
   /* buffer.  This would be silly to use it on a file supporting lseek, */
   /* but Linux /proc files usually do not.                              */
@@ -164,7 +165,7 @@
     close(f);
     return result;
   }
-#endif /* THREADS */
+#endif /* !SINGLE_THREADED_PROCESS */
 
 /* Copy the contents of /proc/self/maps to a buffer in our address      */
 /* space.  Return the address of the buffer.                            */
@@ -174,19 +175,20 @@ GC_INNER const char * GC_get_maps(void)
     static char *maps_buf = NULL;
     static size_t maps_buf_sz = 1;
     size_t maps_size;
-#   ifdef THREADS
+#   ifndef SINGLE_THREADED_PROCESS
       size_t old_maps_size = 0;
 #   endif
 
     /* The buffer is essentially static, so there must be a single client. */
     GC_ASSERT(I_HOLD_LOCK());
 
-    /* Note that in the presence of threads, the maps file can  */
-    /* essentially shrink asynchronously and unexpectedly as    */
-    /* threads that we already think of as dead release their   */
-    /* stacks.  And there is no easy way to read the entire     */
-    /* file atomically.  This is arguably a misfeature of the   */
-    /* /proc/self/maps interface.                               */
+    /* Note that in the presence of threads in the process      */
+    /* (even if the collector itself is built single-threaded), */
+    /* the maps file can essentially shrink asynchronously and  */
+    /* unexpectedly as threads that we already think of as dead */
+    /* release their stacks.  And there is no easy way to read  */
+    /* the entire file atomically.  This is arguably            */
+    /* a misfeature of the /proc/self/maps interface.           */
     /* Since we expect the file can grow asynchronously in rare */
     /* cases, it should suffice to first determine              */
     /* the size (using read), and then to reread the file.      */
@@ -194,7 +196,7 @@ GC_INNER const char * GC_get_maps(void)
     /* This only matters with threads enabled, and if we use    */
     /* this to locate roots (not the default).                  */
 
-#   ifdef THREADS
+#   ifndef SINGLE_THREADED_PROCESS
         /* Determine the initial size of /proc/self/maps.       */
         maps_size = GC_get_maps_len();
         if (0 == maps_size)
@@ -222,7 +224,7 @@ GC_INNER const char * GC_get_maps(void)
               if (NULL == maps_buf)
                 ABORT_ARG1("Insufficient space for /proc/self/maps buffer",
                         ", %lu bytes requested", (unsigned long)maps_buf_sz);
-#             ifdef THREADS
+#             ifndef SINGLE_THREADED_PROCESS
                 /* Recompute initial length, since we allocated.        */
                 /* This can only happen a few times per program         */
                 /* execution.                                           */
@@ -236,7 +238,7 @@ GC_INNER const char * GC_get_maps(void)
             if (-1 == f)
               ABORT_ARG1("Cannot open /proc/self/maps",
                          ": errno= %d", errno);
-#           ifdef THREADS
+#           ifndef SINGLE_THREADED_PROCESS
               old_maps_size = maps_size;
 #           endif
             maps_size = 0;
@@ -251,15 +253,15 @@ GC_INNER const char * GC_get_maps(void)
             close(f);
             if (0 == maps_size)
               ABORT("Empty /proc/self/maps");
-#           ifdef THREADS
+#           ifndef SINGLE_THREADED_PROCESS
               if (maps_size > old_maps_size) {
                 /* This might be caused by e.g. thread creation. */
                 WARN("Unexpected asynchronous /proc/self/maps growth"
-                     " (to %" WARN_PRIdPTR " bytes)\n", maps_size);
+                     " (to %" WARN_PRIuPTR " bytes)\n", maps_size);
               }
 #           endif
         } while (maps_size >= maps_buf_sz
-#                ifdef THREADS
+#                ifndef SINGLE_THREADED_PROCESS
                    || maps_size < old_maps_size
 #                endif
                 );
@@ -386,7 +388,7 @@ GC_INNER const char * GC_get_maps(void)
 
           /* Set p to point just past last slash, if any. */
             while (*p != '\0' && *p != '\n' && *p != ' ' && *p != '\t') ++p;
-            while (*p != '/' && (word)p >= (word)map_path) --p;
+            while ((word)p >= (word)map_path && *p != '/') --p;
             ++p;
           if (strncmp(nm, p, nm_len) == 0) {
             *startp = my_start;
@@ -414,7 +416,7 @@ GC_INNER const char * GC_get_maps(void)
 #endif /* NEED_PROC_MAPS */
 
 #if defined(SEARCH_FOR_DATA_START)
-  /* The I386 case can be handled without a search.  The Alpha case     */
+  /* The x86 case can be handled without a search.  The Alpha case      */
   /* used to be handled differently as well, but the rules changed      */
   /* for recent Linux versions.  This seems to be the easiest way to    */
   /* cover all versions.                                                */
@@ -512,14 +514,27 @@ GC_INNER const char * GC_get_maps(void)
   }
 #endif /* NETBSD */
 
-#if defined(ADDRESS_SANITIZER) && (defined(UNIX_LIKE) \
-                    || defined(NEED_FIND_LIMIT) || defined(MPROTECT_VDB)) \
-    && !defined(CUSTOM_ASAN_DEF_OPTIONS)
-  /* To tell ASan to allow GC to use its own SIGBUS/SEGV handlers.      */
-  /* The function is exported just to be visible to ASan library.       */
+#if defined(ADDRESS_SANITIZER) && !defined(CUSTOM_ASAN_DEF_OPTIONS)
+  EXTERN_C_BEGIN
+  GC_API const char *__asan_default_options(void);
+  EXTERN_C_END
+
+  /* Provide the Address Sanitizer runtime configuration.               */
+  /* The function is exported just to be visible to the ASan library.   */
+  /* FIXME: It might not work if the collector is built as a shared     */
+  /* library unless the client provides own __asan_default_options()    */
+  /* or sets ASAN_OPTIONS environment variable with the below flags.    */
   GC_API const char *__asan_default_options(void)
   {
-    return "allow_user_segv_handler=1";
+    /* TODO: support ASan fake stacks properly. */
+    return (
+#     if defined(MPROTECT_VDB) || defined(NEED_FIND_LIMIT) \
+         || defined(UNIX_LIKE)
+        /* Use its own SIGBUS/SEGV handlers. */
+        "allow_user_segv_handler=1:"
+#     endif
+      /* Do not to use fake stacks. */
+      "detect_stack_use_after_return=0");
   }
 #endif
 
@@ -615,7 +630,7 @@ GC_INNER const char * GC_get_maps(void)
         result = bound;
       } else {
         result += pgsz; /* no overflow expected */
-        GC_noop1((word)(*result));
+        GC_noop1((word)(unsigned char)(*result));
       }
     }
 
@@ -726,7 +741,7 @@ GC_INNER size_t GC_page_size = 0;
     GetSystemInfo(&GC_sysinfo);
 #   if defined(CYGWIN32) && (defined(MPROTECT_VDB) || defined(USE_MUNMAP))
       /* Allocations made with mmap() are aligned to the allocation     */
-      /* granularity, which (at least on 64-bit Windows OS) is not the  */
+      /* granularity, which (at least on Win64) is not the              */
       /* same as the page size.  Probably a separate variable could     */
       /* be added to distinguish the allocation granularity from the    */
       /* actual page size, but in practice there is no good reason to   */
@@ -780,7 +795,7 @@ GC_INNER size_t GC_page_size = 0;
       result = VirtualQuery(p, &buf, sizeof(buf));
       if (result != sizeof(buf)) ABORT("Weird VirtualQuery result");
       if (base != 0) *base = (ptr_t)(buf.AllocationBase);
-      protect = (buf.Protect & ~(PAGE_GUARD | PAGE_NOCACHE));
+      protect = buf.Protect & ~(word)(PAGE_GUARD | PAGE_NOCACHE);
       if (!is_writable(protect)) {
         return(0);
       }
@@ -797,7 +812,7 @@ GC_INNER size_t GC_page_size = 0;
       /* function even before GC is initialized).                       */
       if (!GC_page_size) GC_setpagesize();
 
-      trunc_sp = (ptr_t)((word)GC_approx_sp() & ~(GC_page_size - 1));
+      trunc_sp = (ptr_t)((word)GC_approx_sp() & ~(word)(GC_page_size-1));
       /* FIXME: This won't work if called from a deeply recursive       */
       /* client code (and the committed stack space has grown).         */
       size = GC_get_writable_length(trunc_sp, 0);
@@ -841,19 +856,6 @@ GC_INNER size_t GC_page_size = 0;
   }
 #endif /* !MSWIN32 */
 
-#ifdef HAIKU
-# include <kernel/OS.h>
-
-  GC_API int GC_CALL GC_get_stack_base(struct GC_stack_base *sb)
-  {
-    thread_info th;
-    get_thread_info(find_thread(NULL),&th);
-    sb->mem_base = th.stack_end;
-    return GC_SUCCESS;
-  }
-# define HAVE_GET_STACK_BASE
-#endif /* HAIKU */
-
 #ifdef OS2
   GC_API int GC_CALL GC_get_stack_base(struct GC_stack_base *sb)
   {
@@ -869,6 +871,25 @@ GC_INNER size_t GC_page_size = 0;
 # define HAVE_GET_STACK_BASE
 #endif /* OS2 */
 
+#ifdef SERENITY
+# include <serenity.h>
+
+GC_API int GC_CALL
+GC_get_stack_base(struct GC_stack_base *sb)
+{
+  uintptr_t base;
+  size_t size;
+
+  if (get_stack_bounds(&base, &size) < 0) {
+    WARN("get_stack_bounds failed\n", 0);
+    return GC_UNIMPLEMENTED;
+  }
+  sb->mem_base = (void *)(base + size);
+  return GC_SUCCESS;
+}
+# define HAVE_GET_STACK_BASE
+#endif /* SERENITY */
+
 # ifdef AMIGA
 #   define GC_AMIGA_SB
 #   include "extra/AmigaOS.c"
@@ -876,19 +897,23 @@ GC_INNER size_t GC_page_size = 0;
 #   define GET_MAIN_STACKBASE_SPECIAL
 # endif /* AMIGA */
 
-# if defined(NEED_FIND_LIMIT) || defined(UNIX_LIKE)
+# if defined(NEED_FIND_LIMIT) \
+     || (defined(UNIX_LIKE) && !defined(NO_DEBUGGING)) \
+     || (defined(USE_PROC_FOR_LIBRARIES) && defined(THREADS)) \
+     || (defined(WRAP_MARK_SOME) && defined(__GNUC__))
 
     typedef void (*GC_fault_handler_t)(int);
 
 #   if defined(SUNOS5SIGS) || defined(IRIX5) || defined(OSF1) \
        || defined(HAIKU) || defined(HURD) || defined(FREEBSD) \
-       || defined(NETBSD)
+       || defined(NETBSD) || defined(SERENITY)
         static struct sigaction old_segv_act;
 #       if defined(_sigargs) /* !Irix6.x */ || defined(HPUX) \
-           || defined(HURD) || defined(NETBSD) || defined(FREEBSD)
+           || defined(HURD) || defined(NETBSD) || defined(FREEBSD) \
+           || defined(SERENITY)
             static struct sigaction old_bus_act;
 #       endif
-#   else
+#   elif !defined(OPENBSD)
       static GC_fault_handler_t old_segv_handler;
 #     ifdef HAVE_SIGBUS
         static GC_fault_handler_t old_bus_handler;
@@ -899,7 +924,7 @@ GC_INNER size_t GC_page_size = 0;
     {
 #       if defined(SUNOS5SIGS) || defined(IRIX5) || defined(OSF1) \
            || defined(HAIKU) || defined(HURD) || defined(FREEBSD) \
-           || defined(NETBSD) || defined(OPENBSD)
+           || defined(NETBSD) || defined(OPENBSD) || defined(SERENITY)
           struct sigaction act;
 
           act.sa_handler = h;
@@ -915,14 +940,14 @@ GC_INNER size_t GC_page_size = 0;
           /* act.sa_restorer is deprecated and should not be initialized. */
 #         ifdef GC_IRIX_THREADS
             /* Older versions have a bug related to retrieving and      */
-            /* and setting a handler at the same time.                  */
+            /* setting a handler at the same time.                      */
             (void) sigaction(SIGSEGV, 0, &old_segv_act);
             (void) sigaction(SIGSEGV, &act, 0);
 #         else
             (void) sigaction(SIGSEGV, &act, &old_segv_act);
 #           if defined(IRIX5) && defined(_sigargs) /* Irix 5.x, not 6.x */ \
                || defined(HPUX) || defined(HURD) || defined(NETBSD) \
-               || defined(FREEBSD)
+               || defined(FREEBSD) || defined(SERENITY)
               /* Under Irix 5.x or HP/UX, we may get SIGBUS.    */
               /* Pthreads doesn't exist under Irix 5.x, so we   */
               /* don't have to worry in the threads case.       */
@@ -942,6 +967,7 @@ GC_INNER size_t GC_page_size = 0;
 # endif /* NEED_FIND_LIMIT || UNIX_LIKE */
 
 # if defined(NEED_FIND_LIMIT) \
+     || (defined(WRAP_MARK_SOME) && defined(__GNUC__)) \
      || (defined(USE_PROC_FOR_LIBRARIES) && defined(THREADS))
   /* Some tools to implement HEURISTIC2 */
 #   define MIN_PAGE_SIZE 256    /* Smallest conceivable page size, bytes */
@@ -965,11 +991,11 @@ GC_INNER size_t GC_page_size = 0;
     {
 #       if defined(SUNOS5SIGS) || defined(IRIX5) || defined(OSF1) \
            || defined(HAIKU) || defined(HURD) || defined(FREEBSD) \
-           || defined(NETBSD) || defined(OPENBSD)
+           || defined(NETBSD) || defined(OPENBSD) || defined(SERENITY)
           (void) sigaction(SIGSEGV, &old_segv_act, 0);
 #         if defined(IRIX5) && defined(_sigargs) /* Irix 5.x, not 6.x */ \
              || defined(HPUX) || defined(HURD) || defined(NETBSD) \
-             || defined(FREEBSD)
+             || defined(FREEBSD) || defined(SERENITY)
               (void) sigaction(SIGBUS, &old_bus_act, 0);
 #         endif
 #       else
@@ -998,8 +1024,7 @@ GC_INNER size_t GC_page_size = 0;
         GC_ASSERT(I_HOLD_LOCK());
         GC_setup_temporary_fault_handler();
         if (SETJMP(GC_jmp_buf) == 0) {
-            result = (ptr_t)(((word)(p))
-                              & ~(MIN_PAGE_SIZE-1));
+            result = (ptr_t)((word)p & ~(word)(MIN_PAGE_SIZE-1));
             for (;;) {
                 if (up) {
                     if ((word)result >= (word)bound - MIN_PAGE_SIZE) {
@@ -1019,7 +1044,7 @@ GC_INNER size_t GC_page_size = 0;
                     }
                     result -= MIN_PAGE_SIZE; /* no underflow expected */
                 }
-                GC_noop1((word)(*result));
+                GC_noop1((word)(unsigned char)(*result));
             }
         }
         GC_reset_fault_handler();
@@ -1077,10 +1102,10 @@ GC_INNER size_t GC_page_size = 0;
 
     /* old way to get the register stackbottom */
     return (ptr_t)(((word)GC_stackbottom - BACKING_STORE_DISPLACEMENT - 1)
-                   & ~(BACKING_STORE_ALIGNMENT - 1));
+                   & ~(word)(BACKING_STORE_ALIGNMENT-1));
   }
 
-#endif /* HPUX_STACK_BOTTOM */
+#endif /* HPUX_STACKBOTTOM */
 
 #ifdef LINUX_STACKBOTTOM
 
@@ -1192,7 +1217,7 @@ GC_INNER size_t GC_page_size = 0;
     stat_buf[buf_offset + i] = '\0';
 
     result = (word)STRTOULL(&stat_buf[buf_offset], NULL, 10);
-    if (result < 0x100000 || (result & (sizeof(word) - 1)) != 0)
+    if (result < 0x100000 || (result & (ALIGNMENT - 1)) != 0)
       ABORT_ARG1("Absurd stack bottom value",
                  ": 0x%lx", (unsigned long)result);
     return (ptr_t)result;
@@ -1235,25 +1260,36 @@ GC_INNER size_t GC_page_size = 0;
   }
 # define GET_MAIN_STACKBASE_SPECIAL
 #elif defined(EMSCRIPTEN)
-# include <emscripten.h>
 
-  static void* emscripten_stack_base;
+# if defined(USE_EMSCRIPTEN_SCAN_STACK) && defined(EMSCRIPTEN_ASYNCIFY)
+    /* According to the documentation, emscripten_scan_stack() is only  */
+    /* guaranteed to be available when building with ASYNCIFY.          */
+#   include <emscripten.h>
 
-  static void scan_stack_cb(void *begin, void *end)
-  {
-    (void)begin;
-    emscripten_stack_base = end;
-  }
+    static void *emscripten_stack_base;
+
+    static void scan_stack_cb(void *begin, void *end)
+    {
+      (void)begin;
+      emscripten_stack_base = end;
+    }
+# else
+#   include <emscripten/stack.h>
+# endif
 
   ptr_t GC_get_main_stack_base(void)
   {
-    emscripten_scan_stack(scan_stack_cb);
-    return (ptr_t)emscripten_stack_base;
+#   if defined(USE_EMSCRIPTEN_SCAN_STACK) && defined(EMSCRIPTEN_ASYNCIFY)
+      emscripten_scan_stack(scan_stack_cb);
+      return (ptr_t)emscripten_stack_base;
+#   else
+      return (ptr_t)emscripten_stack_get_base();
+#   endif
   }
 # define GET_MAIN_STACKBASE_SPECIAL
-#elif !defined(AMIGA) && !defined(HAIKU) && !defined(OS2) \
-      && !defined(MSWIN32) && !defined(MSWINCE) && !defined(CYGWIN32) \
-      && !defined(GC_OPENBSD_THREADS) \
+#elif !defined(AMIGA) && !defined(OS2) && !defined(MSWIN32) \
+      && !defined(MSWINCE) && !defined(CYGWIN32) \
+      && !defined(GC_OPENBSD_THREADS) && !defined(SERENITY) \
       && (!defined(GC_SOLARIS_THREADS) || defined(_STRICT_STDC))
 
 # if (defined(HAVE_PTHREAD_ATTR_GET_NP) || defined(HAVE_PTHREAD_GETATTR_NP)) \
@@ -1309,9 +1345,10 @@ GC_INNER size_t GC_page_size = 0;
 #       define STACKBOTTOM_ALIGNMENT_M1 ((word)STACK_GRAN - 1)
 #       ifdef STACK_GROWS_DOWN
           result = (ptr_t)(((word)GC_approx_sp() + STACKBOTTOM_ALIGNMENT_M1)
-                           & ~STACKBOTTOM_ALIGNMENT_M1);
+                           & ~(word)STACKBOTTOM_ALIGNMENT_M1);
 #       else
-          result = (ptr_t)((word)GC_approx_sp() & ~STACKBOTTOM_ALIGNMENT_M1);
+          result = (ptr_t)((word)GC_approx_sp()
+                           & ~(word)STACKBOTTOM_ALIGNMENT_M1);
 #       endif
 #     elif defined(HPUX_MAIN_STACKBOTTOM)
         result = GC_hpux_main_stack_base();
@@ -1356,7 +1393,7 @@ GC_INNER size_t GC_page_size = 0;
     return(result);
   }
 # define GET_MAIN_STACKBASE_SPECIAL
-#endif /* !AMIGA, !HAIKU, !OPENBSD, !OS2, !Windows */
+#endif /* !AMIGA, !OPENBSD, !OS2, !SERENITY, !Windows */
 
 #if (defined(HAVE_PTHREAD_ATTR_GET_NP) || defined(HAVE_PTHREAD_GETATTR_NP)) \
     && defined(THREADS) && !defined(HAVE_GET_STACK_BASE)
@@ -1808,7 +1845,7 @@ void GC_register_data_segments(void)
   {
     MEMORY_BASIC_INFORMATION buf;
     LPVOID limit = GC_sysinfo.lpMinimumApplicationAddress;
-    ptr_t p = (ptr_t)((word)start & ~(GC_page_size - 1));
+    ptr_t p = (ptr_t)((word)start & ~(word)(GC_page_size-1));
 
     GC_ASSERT(GC_page_size != 0);
     for (;;) {
@@ -1947,25 +1984,21 @@ void GC_register_data_segments(void)
       p = base = limit = GC_least_described_address(static_root);
       while ((word)p < (word)GC_sysinfo.lpMaximumApplicationAddress) {
         size_t result = VirtualQuery(p, &buf, sizeof(buf));
-        char * new_limit;
         DWORD protect;
 
         if (result != sizeof(buf) || buf.AllocationBase == 0
             || GC_is_heap_base(buf.AllocationBase)) break;
-        new_limit = (char *)p + buf.RegionSize;
+        if ((word)p > GC_WORD_MAX - buf.RegionSize) break; /* overflow */
         protect = buf.Protect;
         if (buf.State == MEM_COMMIT
             && is_writable(protect)) {
-            if ((char *)p == limit) {
-                limit = new_limit;
-            } else {
+            if ((char *)p != limit) {
                 if (base != limit) GC_add_roots_inner(base, limit, FALSE);
                 base = (char *)p;
-                limit = new_limit;
             }
+            limit = (char *)p + buf.RegionSize;
         }
-        if ((word)p > (word)new_limit /* overflow */) break;
-        p = (LPVOID)new_limit;
+        p = (char *)p + buf.RegionSize;
       }
       if (base != limit) GC_add_roots_inner(base, limit, FALSE);
   }
@@ -1981,13 +2014,13 @@ void GC_register_data_segments(void)
 
 # else /* !OS2 && !Windows */
 
-# if (defined(SVR4) || defined(AIX) || defined(DGUX) \
+# if (defined(SVR4) || defined(DGUX) \
       || (defined(LINUX) && defined(SPARC))) && !defined(PCR)
   ptr_t GC_SysVGetDataStart(size_t max_page_size, ptr_t etext_addr)
   {
-    word text_end = ((word)(etext_addr) + sizeof(word) - 1)
-                    & ~(word)(sizeof(word) - 1);
-        /* etext rounded to word boundary       */
+    word text_end = ((word)(etext_addr) + ALIGNMENT - 1)
+                    & ~(word)(ALIGNMENT - 1);
+        /* etext rounded to pointer alignment boundary */
     word next_page = ((text_end + (word)max_page_size - 1)
                       & ~((word)max_page_size - 1));
     word page_offset = (text_end & ((word)max_page_size - 1));
@@ -2013,10 +2046,11 @@ void GC_register_data_segments(void)
     } else {
         GC_reset_fault_handler();
         /* We got here via a longjmp.  The address is not readable.     */
-        /* This is known to happen under Solaris 2.4 + gcc, which place */
-        /* string constants in the text segment, but after etext.       */
-        /* Use plan B.  Note that we now know there is a gap between    */
-        /* text and data segments, so plan A brought us something.      */
+        /* This is known to happen under Solaris 2.4 + gcc, which       */
+        /* places string constants in the text segment, but after       */
+        /* etext.  Use plan B.  Note that we now know there is a gap    */
+        /* between text and data segments, so plan A brought us         */
+        /* something.                                                   */
         result = (char *)GC_find_limit(DATAEND, FALSE);
     }
     return (/* no volatile */ ptr_t)result;
@@ -2024,17 +2058,17 @@ void GC_register_data_segments(void)
 # endif
 
 #ifdef DATASTART_USES_BSDGETDATASTART
-/* Its unclear whether this should be identical to the above, or        */
-/* whether it should apply to non-X86 architectures.                    */
+/* It's unclear whether this should be identical to the above, or       */
+/* whether it should apply to non-x86 architectures.                    */
 /* For now we don't assume that there is always an empty page after     */
 /* etext.  But in some cases there actually seems to be slightly more.  */
 /* This also deals with holes between read-only data and writable data. */
   GC_INNER ptr_t GC_FreeBSDGetDataStart(size_t max_page_size,
                                         ptr_t etext_addr)
   {
-    word text_end = ((word)(etext_addr) + sizeof(word) - 1)
-                     & ~(word)(sizeof(word) - 1);
-        /* etext rounded to word boundary       */
+    word text_end = ((word)(etext_addr) + ALIGNMENT - 1)
+                     & ~(word)(ALIGNMENT - 1);
+        /* etext rounded to pointer alignment boundary */
     volatile word next_page = (text_end + (word)max_page_size - 1)
                               & ~((word)max_page_size - 1);
     volatile ptr_t result = (ptr_t)text_end;
@@ -2043,7 +2077,7 @@ void GC_register_data_segments(void)
         /* Try reading at the address.                          */
         /* This should happen before there is another thread.   */
         for (; next_page < (word)DATAEND; next_page += (word)max_page_size)
-            *(volatile char *)next_page;
+            GC_noop1((word)(*(volatile unsigned char *)next_page));
         GC_reset_fault_handler();
     } else {
         GC_reset_fault_handler();
@@ -2088,16 +2122,15 @@ void GC_register_data_segments(void)
 
 # else /* !OS2 && !Windows && !AMIGA && !OPENBSD */
 
-# if !defined(PCR) && !defined(MACOS) && defined(REDIRECT_MALLOC) \
-     && defined(GC_SOLARIS_THREADS)
-    EXTERN_C_BEGIN
-    extern caddr_t sbrk(int);
-    EXTERN_C_END
-# endif
-
   void GC_register_data_segments(void)
   {
-#   if !defined(PCR) && !defined(MACOS)
+#   if !defined(DYNAMIC_LOADING) && defined(GC_DONT_REGISTER_MAIN_STATIC_DATA)
+      /* Avoid even referencing DATASTART and DATAEND as they are       */
+      /* unnecessary and cause linker errors when bitcode is enabled.   */
+      /* GC_register_data_segments() is not called anyway.              */
+#   elif defined(DYNAMIC_LOADING) && (defined(DARWIN) || defined(HAIKU))
+      /* No-op.  GC_register_main_static_data() always returns false.   */
+#   elif !defined(PCR) && !defined(MACOS)
 #     if defined(REDIRECT_MALLOC) && defined(GC_SOLARIS_THREADS)
         /* As of Solaris 2.3, the Solaris threads implementation        */
         /* allocates the data structure for the initial thread with     */
@@ -2146,7 +2179,7 @@ void GC_register_data_segments(void)
                              (ptr_t)LMGetCurrentA5(), FALSE);
           /* MATTHEW: Handle Far Globals */
 #         if __option(far_data)
-      /* Far globals follow he QD globals: */
+      /* Far globals follow the QD globals: */
           GC_add_roots_inner((ptr_t)LMGetCurrentA5(),
                              (ptr_t)GC_MacGetDataEnd(), FALSE);
 #         endif
@@ -2244,12 +2277,13 @@ void GC_register_data_segments(void)
 #   undef IGNORE_PAGES_EXECUTABLE
 
     if (EXPECT(MAP_FAILED == result, FALSE)) {
-      if (HEAP_START == last_addr && GC_pages_executable && EACCES == errno)
+      if (HEAP_START == last_addr && GC_pages_executable
+          && (EACCES == errno || EPERM == errno))
         ABORT("Cannot allocate executable pages");
       return NULL;
     }
     last_addr = (ptr_t)(((word)result + bytes + GC_page_size - 1)
-                        & ~(GC_page_size - 1));
+                        & ~(word)(GC_page_size - 1));
 #   if !defined(LINUX)
       if (last_addr == 0) {
         /* Oops.  We got the end of the address space.  This isn't      */
@@ -2296,7 +2330,7 @@ STATIC ptr_t GC_unix_sbrk_get_mem(size_t bytes)
         goto out;
     }
     if (lsbs != 0) {
-        if((ptr_t)sbrk((SBRK_ARG_T)GC_page_size - lsbs) == (ptr_t)(-1)) {
+        if ((ptr_t)sbrk((SBRK_ARG_T)GC_page_size - lsbs) == (ptr_t)(-1)) {
             result = 0;
             goto out;
         }
@@ -2557,19 +2591,6 @@ void * os2_alloc(size_t bytes)
 # undef GC_AMIGA_AM
 #endif
 
-#if defined(HAIKU)
-# include <stdlib.h>
-  ptr_t GC_haiku_get_mem(size_t bytes)
-  {
-    void* mem;
-
-    GC_ASSERT(GC_page_size != 0);
-    if (posix_memalign(&mem, GC_page_size, bytes) == 0)
-      return mem;
-    return NULL;
-  }
-#endif /* HAIKU */
-
 #if (defined(USE_MUNMAP) || defined(MPROTECT_VDB)) && !defined(USE_WINALLOC)
 # define ABORT_ON_REMAP_FAIL(C_msg_prefix, start_addr, len) \
         ABORT_ARG3(C_msg_prefix " failed", \
@@ -2578,10 +2599,6 @@ void * os2_alloc(size_t bytes)
 #endif
 
 #ifdef USE_MUNMAP
-
-/* For now, this only works on Win32/WinCE and some Unix-like   */
-/* systems.  If you have something else, don't define           */
-/* USE_MUNMAP.                                                  */
 
 #if !defined(NN_PLATFORM_CTR) && !defined(MSWIN32) && !defined(MSWINCE) \
     && !defined(MSWIN_XBOX1)
@@ -2601,7 +2618,7 @@ void * os2_alloc(size_t bytes)
 STATIC ptr_t GC_unmap_start(ptr_t start, size_t bytes)
 {
     ptr_t result = (ptr_t)(((word)start + GC_page_size - 1)
-                            & ~(GC_page_size - 1));
+                            & ~(word)(GC_page_size - 1));
 
     GC_ASSERT(GC_page_size != 0);
     if ((word)(result + GC_page_size) > (word)(start + bytes)) return 0;
@@ -2645,7 +2662,7 @@ static void block_unmap_inner(ptr_t start_addr, size_t len)
       if (len != 0) {
 #       ifdef SN_TARGET_PS3
           ps3_free_mem(start_addr, len);
-#       elif defined(AIX) || defined(CYGWIN32) || defined(HAIKU) \
+#       elif defined(AIX) || defined(CYGWIN32) \
              || (defined(LINUX) && !defined(PREFER_MMAP_PROT_NONE)) \
              || defined(HPUX)
           /* On AIX, mmap(PROT_NONE) fails with ENOMEM unless the       */
@@ -2795,16 +2812,17 @@ GC_INNER void GC_unmap_gap(ptr_t start1, size_t bytes1, ptr_t start2,
 /* thread stacks.                                               */
 #ifndef THREADS
 
-# ifdef EMSCRIPTEN
+# if defined(EMSCRIPTEN) && defined(EMSCRIPTEN_ASYNCIFY)
+#   include <emscripten.h>
+
     static void scan_regs_cb(void *begin, void *end)
     {
-      GC_push_all_stack((ptr_t)begin, (ptr_t)end);
+      GC_push_all_stack(begin, end);
     }
 
     STATIC void GC_CALLBACK GC_default_push_other_roots(void)
     {
-      /* This needs "-s ASYNCIFY -s ASYNCIFY_STACK_SIZE=128000" */
-      /* but hopefully the latter is only required for gctest.  */
+      /* Note: this needs -sASYNCIFY linker flag. */
       emscripten_scan_registers(scan_regs_cb);
     }
 
@@ -2822,7 +2840,7 @@ PCR_ERes GC_push_thread_stack(PCR_Th_T *t, PCR_Any dummy)
 
     info.ti_stkLow = info.ti_stkHi = 0;
     result = PCR_ThCtl_GetInfo(t, &info);
-    GC_push_all_stack((ptr_t)(info.ti_stkLow), (ptr_t)(info.ti_stkHi));
+    GC_push_all_stack(info.ti_stkLow, info.ti_stkHi);
     return(result);
 }
 
@@ -2831,7 +2849,7 @@ PCR_ERes GC_push_thread_stack(PCR_Th_T *t, PCR_Any dummy)
 /* overflow.                                                    */
 PCR_ERes GC_push_old_obj(void *p, size_t size, PCR_Any data)
 {
-    GC_push_all_stack((ptr_t)p, (ptr_t)p + size);
+    GC_push_all_stack(p, (ptr_t)p + size);
     return(PCR_ERes_okay);
 }
 
@@ -2887,7 +2905,7 @@ GC_API GC_push_other_roots_proc GC_CALL GC_get_push_other_roots(void)
 }
 
 #if defined(SOFT_VDB) && !defined(NO_SOFT_VDB_LINUX_VER_RUNTIME_CHECK) \
-    || (defined(GLIBC_2_19_TSX_BUG) && defined(THREADS))
+    || (defined(GLIBC_2_19_TSX_BUG) && defined(PARALLEL_MARK))
   GC_INNER int GC_parse_version(int *pminor, const char *pverstr) {
     char *endp;
     unsigned long value = strtoul(pverstr, &endp, 10);
@@ -2973,7 +2991,7 @@ GC_API GC_push_other_roots_proc GC_CALL GC_get_push_other_roots(void)
 
 #ifdef GWW_VDB
 
-# define GC_GWW_BUF_LEN (MAXHINCR * HBLKSIZE / 4096 /* X86 page size */)
+# define GC_GWW_BUF_LEN (MAXHINCR * HBLKSIZE / 4096 /* x86 page size */)
   /* Still susceptible to overflow, if there are very large allocations, */
   /* and everything is dirty.                                            */
   static PVOID gww_buf[GC_GWW_BUF_LEN];
@@ -3090,12 +3108,10 @@ GC_API GC_push_other_roots_proc GC_CALL GC_get_push_other_roots(void)
 # if !defined(THREADS) || defined(HAVE_LOCKFREE_AO_OR)
 #   define async_set_pht_entry_from_index(db, index) \
                         set_pht_entry_from_index_concurrent(db, index)
-# elif defined(AO_HAVE_test_and_set_acquire)
+# elif defined(NEED_FAULT_HANDLER_LOCK)
     /* We need to lock around the bitmap update (in the write fault     */
     /* handler or GC_dirty) in order to avoid the risk of losing a bit. */
     /* We do this with a test-and-set spin lock if possible.            */
-    GC_INNER volatile AO_TS_t GC_fault_handler_lock = AO_TS_INITIALIZER;
-
     static void async_set_pht_entry_from_index(volatile page_hash_table db,
                                                size_t index)
     {
@@ -3105,7 +3121,7 @@ GC_API GC_push_other_roots_proc GC_CALL GC_get_push_other_roots(void)
     }
 # else
 #   error No test_and_set operation: Introduces a race.
-# endif /* THREADS && !AO_HAVE_test_and_set_acquire */
+# endif /* THREADS && !NEED_FAULT_HANDLER_LOCK */
 #endif /* !GC_DISABLE_INCREMENTAL */
 
 #ifdef MPROTECT_VDB
@@ -3117,9 +3133,7 @@ GC_API GC_push_other_roots_proc GC_CALL GC_get_push_other_roots(void)
    * to the write-protected heap.  Probably the best way to do this is to
    * ensure that system calls write at most to pointer-free objects in the
    * heap, and do even that only if we are on a platform on which those
-   * are not protected.  Another alternative is to wrap system calls
-   * (see example for read below), but the current implementation holds
-   * applications.
+   * are not protected.
    * We assume the page size is a multiple of HBLKSIZE.
    * We prefer them to be the same.  We avoid protecting pointer-free
    * objects only if they are the same.
@@ -3292,7 +3306,8 @@ GC_API GC_push_other_roots_proc GC_CALL GC_get_push_other_roots(void)
 #   endif
 
     if (SIG_OK && CODE_OK) {
-        struct hblk * h = (struct hblk *)((word)addr & ~(GC_page_size-1));
+        struct hblk * h = (struct hblk *)((word)addr
+                                & ~(word)(GC_page_size-1));
         GC_bool in_allocd_block;
         size_t i;
 
@@ -3410,6 +3425,19 @@ GC_API GC_push_other_roots_proc GC_CALL GC_get_push_other_roots(void)
   {
 #   if !defined(MSWIN32) && !defined(MSWINCE)
       struct sigaction act, oldact;
+#   endif
+
+#   ifdef COUNT_PROTECTED_REGIONS
+      GC_ASSERT(GC_page_size != 0);
+      if ((signed_word)(GC_heapsize / (word)GC_page_size)
+                >= ((signed_word)GC_UNMAPPED_REGIONS_SOFT_LIMIT
+                    - GC_num_unmapped_regions) * 2) {
+        GC_COND_LOG_PRINTF("Cannot turn on GC incremental mode"
+                           " as heap contains too many pages\n");
+        return FALSE;
+      }
+#   endif
+#   if !defined(MSWIN32) && !defined(MSWINCE)
       act.sa_flags = SA_RESTART | SA_SIGINFO;
       act.sa_sigaction = GC_write_fault_handler;
       (void)sigemptyset(&act.sa_mask);
@@ -3495,7 +3523,7 @@ GC_API GC_push_other_roots_proc GC_CALL GC_get_push_other_roots(void)
           GC_VERBOSE_LOG_PRINTF("Replaced other SIGBUS handler\n");
       }
 #   endif /* HPUX || LINUX || HURD || (FREEBSD && SUNOS5SIGS) */
-#   endif /* ! MS windows */
+#   endif /* !MSWIN32 && !MSWINCE */
 #   if defined(CPPCHECK) && defined(ADDRESS_SANITIZER)
       GC_noop1((word)&__asan_default_options);
 #   endif
@@ -3584,16 +3612,44 @@ STATIC void GC_protect_heap(void)
     }
 }
 
-/*
- * Acquiring the allocation lock here is dangerous, since this
- * can be called from within GC_call_with_alloc_lock, and the cord
- * package does so.  On systems that allow nested lock acquisition, this
- * happens to work.
- */
+# if defined(CAN_HANDLE_FORK) && defined(DARWIN) && defined(THREADS) \
+     || defined(COUNT_PROTECTED_REGIONS)
+    /* Remove protection for the entire heap not updating GC_dirty_pages. */
+    STATIC void GC_unprotect_all_heap(void)
+    {
+      unsigned i;
 
-/* We no longer wrap read by default, since that was causing too many   */
-/* problems.  It is preferred that the client instead avoids writing    */
-/* to the write-protected heap with a system call.                      */
+      GC_ASSERT(I_HOLD_LOCK());
+      GC_ASSERT(GC_auto_incremental);
+      for (i = 0; i < GC_n_heap_sects; i++) {
+        UNPROTECT(GC_heap_sects[i].hs_start, GC_heap_sects[i].hs_bytes);
+      }
+    }
+# endif /* CAN_HANDLE_FORK && DARWIN && THREADS || COUNT_PROTECTED_REGIONS */
+
+# ifdef COUNT_PROTECTED_REGIONS
+    GC_INNER void GC_handle_protected_regions_limit(void)
+    {
+      GC_ASSERT(GC_page_size != 0);
+      /* To prevent exceeding the limit of vm.max_map_count, the most */
+      /* trivial (though highly restrictive) way is to turn off the   */
+      /* incremental collection mode (based on mprotect) once the     */
+      /* number of pages in the heap reaches that limit.              */
+      if (GC_auto_incremental && !GC_GWW_AVAILABLE()
+          && (signed_word)(GC_heapsize / (word)GC_page_size)
+                >= ((signed_word)GC_UNMAPPED_REGIONS_SOFT_LIMIT
+                    - GC_num_unmapped_regions) * 2) {
+        GC_unprotect_all_heap();
+#       ifdef DARWIN
+          GC_task_self = 0;
+#       endif
+        GC_incremental = FALSE;
+        WARN("GC incremental mode is turned off"
+             " to prevent hitting VM maps limit\n", 0);
+      }
+    }
+# endif /* COUNT_PROTECTED_REGIONS */
+
 #endif /* MPROTECT_VDB */
 
 #if !defined(THREADS) && (defined(PROC_VDB) || defined(SOFT_VDB))
@@ -3601,7 +3657,7 @@ STATIC void GC_protect_heap(void)
 #endif
 
 #ifdef PROC_VDB
-/* This implementation assumes a Solaris 2.X like /proc                 */
+/* This implementation assumes the Solaris new structured /proc         */
 /* pseudo-file-system from which we can read page modified bits.  This  */
 /* facility is far from optimal (e.g. we would like to get the info for */
 /* only some of the address space), but it avoids intercepting system   */
@@ -3630,8 +3686,8 @@ STATIC void GC_protect_heap(void)
       int dummy2[2];
     };
 # else
-#   include <sys/fault.h>
-#   include <sys/procfs.h>
+    /* Use the new structured /proc definitions. */
+#   include <procfs.h>
 # endif
 
 # define INITIAL_BUF_SZ 16384
@@ -3690,6 +3746,7 @@ GC_INNER GC_bool GC_dirty_init(void)
 GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
 {
     int nmaps;
+    ssize_t pagedata_len;
     char * bufp = GC_proc_buf;
     int i;
 
@@ -3710,31 +3767,41 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
       }
 #   endif
 
-    BZERO(GC_grungy_pages, sizeof(GC_grungy_pages));
-    if (PROC_READ(GC_proc_fd, bufp, GC_proc_buf_size) <= 0) {
-        /* Retry with larger buffer.    */
-        size_t new_size = 2 * GC_proc_buf_size;
+    for (;;) {
         char *new_buf;
+        size_t new_size;
 
-        WARN("/proc read failed: GC_proc_buf_size= %" WARN_PRIdPTR "\n",
-             (signed_word)GC_proc_buf_size);
-        new_buf = GC_scratch_alloc(new_size);
-        if (new_buf != 0) {
-            GC_scratch_recycle_no_gww(bufp, GC_proc_buf_size);
-            GC_proc_buf = bufp = new_buf;
-            GC_proc_buf_size = new_size;
-        }
-        if (PROC_READ(GC_proc_fd, bufp, GC_proc_buf_size) <= 0) {
-            WARN("Insufficient space for /proc read\n", 0);
-            /* Punt:        */
+        pagedata_len = PROC_READ(GC_proc_fd, bufp, GC_proc_buf_size);
+        if (EXPECT(pagedata_len != -1, TRUE))
+            break;
+        if (errno != E2BIG) {
+            WARN("read /proc failed, errno= %" WARN_PRIdPTR "\n",
+                 (signed_word)errno);
+            /* Punt: */
             if (!output_unneeded)
               memset(GC_grungy_pages, 0xff, sizeof (page_hash_table));
             memset(GC_written_pages, 0xff, sizeof(page_hash_table));
             return;
         }
+        /* Retry with larger buffer.    */
+        new_size = 2 * GC_proc_buf_size;
+        /* Alternatively, we could use fstat() to determine the required    */
+        /* buffer size.                                                     */
+#       ifdef DEBUG_DIRTY_BITS
+          GC_log_printf("Growing proc buf to %lu bytes at collection #%lu\n",
+                        (unsigned long)new_size, (unsigned long)GC_gc_no + 1);
+#       endif
+        new_buf = GC_scratch_alloc(new_size);
+        if (new_buf != NULL) {
+            GC_scratch_recycle_no_gww(bufp, GC_proc_buf_size);
+            GC_proc_buf = bufp = new_buf;
+            GC_proc_buf_size = new_size;
+        }
     }
+    GC_ASSERT((size_t)pagedata_len <= GC_proc_buf_size);
 
     /* Copy dirty bits into GC_grungy_pages     */
+    BZERO(GC_grungy_pages, sizeof(GC_grungy_pages));
     nmaps = ((struct prpageheader *)bufp) -> pr_nmap;
 #   ifdef DEBUG_DIRTY_BITS
       GC_log_printf("Proc VDB read: pr_nmap= %u, pr_npage= %lu\n",
@@ -3746,11 +3813,19 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
     bufp += sizeof(struct prpageheader);
     for (i = 0; i < nmaps; i++) {
         struct prasmap * map = (struct prasmap *)bufp;
-        ptr_t vaddr = (ptr_t)(map -> pr_vaddr);
-        unsigned long npages = map -> pr_npage;
-        unsigned pagesize = map -> pr_pagesize;
-        ptr_t limit;
+        ptr_t vaddr, limit;
+        unsigned long npages = 0;
+        unsigned pagesize;
 
+        bufp += sizeof(struct prasmap);
+        /* Ensure no buffer overrun. */
+        if (bufp - GC_proc_buf < pagedata_len)
+          npages = map -> pr_npage;
+        if (bufp - GC_proc_buf > pagedata_len - (ssize_t)npages)
+          ABORT("Wrong pr_nmap or pr_npage read from /proc");
+
+        vaddr = (ptr_t)(map -> pr_vaddr);
+        pagesize = map -> pr_pagesize;
 #       if defined(GC_NO_SYS_FAULT_H) && defined(CPPCHECK)
           GC_noop1(map->dummy1[0] + map->dummy2[0]);
 #       endif
@@ -3760,7 +3835,6 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
                 (void *)vaddr, npages, map->pr_mflags, pagesize);
 #       endif
 
-        bufp += sizeof(struct prasmap);
         limit = vaddr + pagesize * npages;
         for (; (word)vaddr < (word)limit; vaddr += pagesize) {
             if ((*bufp++) & PG_MODIFIED) {
@@ -3777,8 +3851,10 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
                 }
             }
         }
-        bufp = (char *)(((word)bufp + (sizeof(long)-1))
-                        & ~(word)(sizeof(long)-1));
+        /* According to the new structured "pagedata" file format,  */
+        /* an 8-byte alignment is enforced (preceding the next      */
+        /* struct prasmap) regardless of the pointer size.          */
+        bufp = (char *)(((word)bufp + 7) & ~(word)7);
     }
 #   ifdef DEBUG_DIRTY_BITS
       GC_log_printf("Proc VDB read done\n");
@@ -3852,6 +3928,16 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
     }
 # endif /* CAN_HANDLE_FORK */
 
+  /* Clear soft-dirty bits from the task's PTEs.        */
+  static void clear_soft_dirty_bits(void)
+  {
+    ssize_t res = write(clear_refs_fd, "4\n", 2);
+
+    if (res != 2)
+      ABORT_ARG1("Failed to write to /proc/self/clear_refs",
+                 ": errno= %d", res < 0 ? errno : 0);
+  }
+
   /* The bit 55 of the 64-bit qword of pagemap file is the soft-dirty one. */
 # define PM_SOFTDIRTY_MASK ((pagemap_elem_t)1 << 55)
 
@@ -3860,18 +3946,28 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
     off_t fpos;
     pagemap_elem_t buf[1];
 
-    *vaddr = 1; /* make it dirty */
-
-    /* Read the relevant PTE from the pagemap file.     */
     GC_ASSERT(GC_page_size != 0);
+    *vaddr = 1; /* make it dirty */
     fpos = (off_t)((word)vaddr / GC_page_size * sizeof(pagemap_elem_t));
-    if (lseek(pagemap_fd, fpos, SEEK_SET) == (off_t)(-1))
-      return FALSE;
-    if (PROC_READ(pagemap_fd, buf, sizeof(buf)) != (int)sizeof(buf))
-      return FALSE;
 
-    /* Is the soft-dirty bit set? */
-    return (buf[0] & PM_SOFTDIRTY_MASK) != 0;
+    for (;;) {
+      /* Read the relevant PTE from the pagemap file.   */
+      if (lseek(pagemap_fd, fpos, SEEK_SET) == (off_t)(-1))
+        return FALSE;
+      if (PROC_READ(pagemap_fd, buf, sizeof(buf)) != (int)sizeof(buf))
+        return FALSE;
+
+      /* Is the soft-dirty bit unset?   */
+      if ((buf[0] & PM_SOFTDIRTY_MASK) == 0) return FALSE;
+
+      if (0 == *vaddr) break;
+      /* Retry to check that writing to clear_refs works as expected.   */
+      /* This malfunction of the soft-dirty bits implementation is      */
+      /* observed on some Linux kernels on Power9 (e.g. in Fedora 36).  */
+      clear_soft_dirty_bits();
+      *vaddr = 0;
+    }
+    return TRUE; /* success */
   }
 
 # ifndef NO_SOFT_VDB_LINUX_VER_RUNTIME_CHECK
@@ -3904,9 +4000,9 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
     GC_INNER GC_bool GC_dirty_init(void)
 # endif
   {
-    GC_ASSERT(NULL == soft_vdb_buf);
 #   ifdef MPROTECT_VDB
       char * str = GETENV("GC_USE_GETWRITEWATCH");
+
 #     ifdef GC_PREFER_MPROTECT_VDB
         if (str == NULL || (*str == '0' && *(str + 1) == '\0'))
           return FALSE; /* the environment variable is unset or set to "0" */
@@ -3915,6 +4011,7 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
           return FALSE; /* the environment variable is set "0" */
 #     endif
 #   endif
+    GC_ASSERT(NULL == soft_vdb_buf);
 #   ifndef NO_SOFT_VDB_LINUX_VER_RUNTIME_CHECK
       if (!ensure_min_linux_ver(3, 18)) {
         GC_COND_LOG_PRINTF(
@@ -3962,8 +4059,8 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
       ofs = (size_t)(fpos - pagemap_buf_fpos);
       res = (ssize_t)(pagemap_buf_fpos + pagemap_buf_len - fpos);
     } else {
-      off_t aligned_pos = fpos & ~(GC_page_size < VDB_BUF_SZ
-                                    ? GC_page_size-1 : VDB_BUF_SZ-1);
+      off_t aligned_pos = fpos & ~(off_t)(GC_page_size < VDB_BUF_SZ
+                                            ? GC_page_size-1 : VDB_BUF_SZ-1);
 
       for (;;) {
         size_t count;
@@ -4008,19 +4105,24 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
     return &soft_vdb_buf[ofs / sizeof(pagemap_elem_t)];
   }
 
-  static void soft_set_grungy_pages(ptr_t vaddr /* start */, ptr_t limit,
+  static void soft_set_grungy_pages(ptr_t start, ptr_t limit,
                                     ptr_t next_start_hint)
   {
+    word vaddr = (word)start & ~(word)(GC_page_size-1);
+    off_t next_fpos_hint;
+
+    GC_ASSERT(modHBLKSZ((word)start) == 0);
     GC_ASSERT(GC_page_size != 0);
-    while ((word)vaddr < (word)limit) {
+    next_fpos_hint = (off_t)((word)next_start_hint / GC_page_size
+                                * sizeof(pagemap_elem_t));
+    while (vaddr < (word)limit) {
       size_t res;
       word limit_buf;
       const pagemap_elem_t *bufp = pagemap_buffered_read(&res,
-                (off_t)((word)vaddr / GC_page_size * sizeof(pagemap_elem_t)),
-                (size_t)((((word)limit - (word)vaddr + GC_page_size-1)
-                         / GC_page_size) * sizeof(pagemap_elem_t)),
-                (off_t)((word)next_start_hint / GC_page_size
-                        * sizeof(pagemap_elem_t)));
+                (off_t)(vaddr / GC_page_size * sizeof(pagemap_elem_t)),
+                (size_t)(((word)limit - vaddr + GC_page_size-1) / GC_page_size
+                         * sizeof(pagemap_elem_t)),
+                next_fpos_hint);
 
       if (res % sizeof(pagemap_elem_t) != 0) {
         /* Punt: */
@@ -4029,19 +4131,23 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
         break;
       }
 
-      limit_buf = ((word)vaddr & ~(GC_page_size-1))
-                  + (res / sizeof(pagemap_elem_t)) * GC_page_size;
-      for (; (word)vaddr < limit_buf; vaddr += GC_page_size, bufp++)
+      limit_buf = vaddr + (res / sizeof(pagemap_elem_t)) * GC_page_size;
+      for (; vaddr < limit_buf; vaddr += GC_page_size, bufp++)
         if ((*bufp & PM_SOFTDIRTY_MASK) != 0) {
           struct hblk * h;
-          ptr_t next_vaddr = vaddr + GC_page_size;
+          word next_vaddr = vaddr + GC_page_size;
 
+          if (EXPECT(next_vaddr > (word)limit, FALSE))
+            next_vaddr = (word)limit;
           /* If the bit is set, the respective PTE was written to       */
           /* since clearing the soft-dirty bits.                        */
 #         ifdef DEBUG_DIRTY_BITS
             GC_log_printf("dirty page at: %p\n", (void *)vaddr);
 #         endif
-          for (h = (struct hblk *)vaddr; (word)h < (word)next_vaddr; h++) {
+          h = (struct hblk *)vaddr;
+          if (EXPECT(vaddr < (word)start, FALSE))
+            h = (struct hblk *)start;
+          for (; (word)h < next_vaddr; h++) {
             word index = PHT_HASH(h);
             set_pht_entry_from_index(GC_grungy_pages, index);
           }
@@ -4052,8 +4158,6 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
 
   GC_INLINE void GC_soft_read_dirty(GC_bool output_unneeded)
   {
-    ssize_t res;
-
 #   ifndef THREADS
       /* Similar as for GC_proc_read_dirty.     */
       if (getpid() != saved_proc_pid
@@ -4079,9 +4183,9 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
       pagemap_buf_len = 0; /* invalidate soft_vdb_buf */
 
       for (i = 0; i != GC_n_heap_sects; ++i) {
-        ptr_t vaddr = GC_heap_sects[i].hs_start;
+        ptr_t start = GC_heap_sects[i].hs_start;
 
-        soft_set_grungy_pages(vaddr, vaddr + GC_heap_sects[i].hs_bytes,
+        soft_set_grungy_pages(start, start + GC_heap_sects[i].hs_bytes,
                               i < GC_n_heap_sects-1 ?
                                     GC_heap_sects[i+1].hs_start : NULL);
       }
@@ -4091,7 +4195,7 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
 
 #     ifndef NO_VDB_FOR_STATIC_ROOTS
         for (i = 0; (int)i < n_root_sets; ++i) {
-          soft_set_grungy_pages(GC_static_roots[i].r_start,
+          soft_set_grungy_pages((ptr_t)HBLKPTR(GC_static_roots[i].r_start),
                                 GC_static_roots[i].r_end,
                                 (int)i < n_root_sets-1 ?
                                     GC_static_roots[i+1].r_start : NULL);
@@ -4099,11 +4203,7 @@ GC_INLINE void GC_proc_read_dirty(GC_bool output_unneeded)
 #     endif
     }
 
-    /* Clear soft-dirty bits from the task's PTEs. */
-    res = write(clear_refs_fd, "4\n", 2);
-    if (res != 2)
-      ABORT_ARG1("Failed to write to /proc/self/clear_refs",
-                 ": errno= %d", res < 0 ? errno : 0);
+    clear_soft_dirty_bits();
   }
 #endif /* SOFT_VDB */
 
@@ -4293,14 +4393,12 @@ GC_INNER GC_bool GC_dirty_init(void)
       if (!GC_auto_incremental || GC_GWW_AVAILABLE())
         return;
       GC_ASSERT(GC_page_size != 0);
-      h_trunc = (struct hblk *)((word)h & ~(GC_page_size-1));
+      h_trunc = (struct hblk *)((word)h & ~(word)(GC_page_size-1));
       h_end = (struct hblk *)(((word)(h + nblocks) + GC_page_size - 1)
-                              & ~(GC_page_size - 1));
-      if (h_end == h_trunc + 1 &&
-        get_pht_entry_from_index(GC_dirty_pages, PHT_HASH(h_trunc))) {
-        /* already marked dirty, and hence unprotected. */
-        return;
-      }
+                              & ~(word)(GC_page_size - 1));
+      /* Note that we cannot examine GC_dirty_pages to check    */
+      /* whether the page at h_trunc has already been marked    */
+      /* dirty as there could be a hash collision.              */
       for (current = h_trunc; (word)current < (word)h_end; ++current) {
         word index = PHT_HASH(current);
 
@@ -4336,7 +4434,6 @@ GC_INNER GC_bool GC_dirty_init(void)
 #include <mach/mach_error.h>
 #include <mach/exception.h>
 #include <mach/task.h>
-#include <pthread.h>
 
 EXTERN_C_BEGIN
 
@@ -4514,6 +4611,32 @@ typedef enum {
     GC_mprotect_thread_notify(ID_RESUME);
   }
 
+# ifdef CAN_HANDLE_FORK
+    GC_INNER void GC_dirty_update_child(void)
+    {
+      GC_ASSERT(I_HOLD_LOCK());
+      if (0 == GC_task_self) return; /* GC incremental mode is off */
+
+      GC_ASSERT(GC_mprotect_state == GC_MP_NORMAL);
+      GC_task_self = mach_task_self(); /* needed by UNPROTECT() */
+      GC_unprotect_all_heap();
+
+      /* Restore the old task exception ports.  */
+      /* TODO: Should we do it in fork_prepare/parent_proc? */
+      if (GC_old_exc_ports.count > 0) {
+        /* TODO: Should we check GC_old_exc_ports.count<=1? */
+        if (task_set_exception_ports(GC_task_self, GC_old_exc_ports.masks[0],
+                    GC_old_exc_ports.ports[0], GC_old_exc_ports.behaviors[0],
+                    GC_old_exc_ports.flavors[0]) != KERN_SUCCESS)
+          ABORT("task_set_exception_ports failed (in child)");
+      }
+
+      /* TODO: Re-enable incremental mode in child. */
+      GC_task_self = 0;
+      GC_incremental = FALSE;
+    }
+# endif /* CAN_HANDLE_FORK */
+
 #else
   /* The compiler should optimize away any GC_mprotect_state computations */
 # define GC_mprotect_state GC_MP_NORMAL
@@ -4553,22 +4676,22 @@ STATIC void *GC_mprotect_thread(void *arg)
     GC_darwin_register_mach_handler_thread(mach_thread_self());
 # endif
 
-  for(;;) {
+  for (;;) {
     r = mach_msg(&msg.head, MACH_RCV_MSG | MACH_RCV_LARGE |
-                 (GC_mprotect_state == GC_MP_DISCARDING ? MACH_RCV_TIMEOUT : 0),
-                 0, sizeof(msg), GC_ports.exception,
+                 (GC_mprotect_state == GC_MP_DISCARDING ? MACH_RCV_TIMEOUT
+                  : 0), 0, sizeof(msg), GC_ports.exception,
                  GC_mprotect_state == GC_MP_DISCARDING ? 0
                  : MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
     id = r == MACH_MSG_SUCCESS ? msg.head.msgh_id : -1;
 
 #   if defined(THREADS)
-      if(GC_mprotect_state == GC_MP_DISCARDING) {
-        if(r == MACH_RCV_TIMED_OUT) {
+      if (GC_mprotect_state == GC_MP_DISCARDING) {
+        if (r == MACH_RCV_TIMED_OUT) {
           GC_mprotect_state = GC_MP_STOPPED;
           GC_mprotect_thread_reply();
           continue;
         }
-        if(r == MACH_MSG_SUCCESS && (id == ID_STOP || id == ID_RESUME))
+        if (r == MACH_MSG_SUCCESS && (id == ID_STOP || id == ID_RESUME))
           ABORT("Out of order mprotect thread request");
       }
 #   endif /* THREADS */
@@ -4578,15 +4701,15 @@ STATIC void *GC_mprotect_thread(void *arg)
                  ": errcode= %d (%s)", (int)r, mach_error_string(r));
     }
 
-    switch(id) {
+    switch (id) {
 #     if defined(THREADS)
         case ID_STOP:
-          if(GC_mprotect_state != GC_MP_NORMAL)
+          if (GC_mprotect_state != GC_MP_NORMAL)
             ABORT("Called mprotect_stop when state wasn't normal");
           GC_mprotect_state = GC_MP_DISCARDING;
           break;
         case ID_RESUME:
-          if(GC_mprotect_state != GC_MP_STOPPED)
+          if (GC_mprotect_state != GC_MP_STOPPED)
             ABORT("Called mprotect_resume when state wasn't stopped");
           GC_mprotect_state = GC_MP_NORMAL;
           GC_mprotect_thread_reply();
@@ -4594,13 +4717,13 @@ STATIC void *GC_mprotect_thread(void *arg)
 #     endif /* THREADS */
         default:
           /* Handle the message (calls catch_exception_raise) */
-          if(!exc_server(&msg.head, &reply.head))
+          if (!exc_server(&msg.head, &reply.head))
             ABORT("exc_server failed");
           /* Send the reply */
           r = mach_msg(&reply.head, MACH_SEND_MSG, reply.head.msgh_size, 0,
                        MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
                        MACH_PORT_NULL);
-          if(r != MACH_MSG_SUCCESS) {
+          if (r != MACH_MSG_SUCCESS) {
             /* This will fail if the thread dies, but the thread */
             /* shouldn't die... */
 #           ifdef BROKEN_EXCEPTION_HANDLING
@@ -4611,7 +4734,7 @@ STATIC void *GC_mprotect_thread(void *arg)
 #           endif
           }
     } /* switch */
-  } /* for(;;) */
+  } /* for */
 }
 
 /* All this SIGBUS code shouldn't be necessary. All protection faults should
@@ -4624,7 +4747,8 @@ STATIC void *GC_mprotect_thread(void *arg)
   /* Even if this doesn't get updated property, it isn't really a problem. */
   STATIC int GC_sigbus_count = 0;
 
-  STATIC void GC_darwin_sigbus(int num, siginfo_t *sip, void *context)
+  STATIC void GC_darwin_sigbus(int num, siginfo_t *sip GC_ATTR_UNUSED,
+                               void *context GC_ATTR_UNUSED)
   {
     if (num != SIGBUS)
       ABORT("Got a non-sigbus signal in the sigbus handler");
@@ -4649,7 +4773,7 @@ GC_INNER GC_bool GC_dirty_init(void)
   pthread_attr_t attr;
   exception_mask_t mask;
 
-# ifdef CAN_HANDLE_FORK
+# if defined(CAN_HANDLE_FORK) && !defined(THREADS)
     if (GC_handle_fork) {
       /* To both support GC incremental mode and GC functions usage in  */
       /* the forked child, pthread_atfork should be used to install     */
@@ -4674,6 +4798,7 @@ GC_INNER GC_bool GC_dirty_init(void)
   }
 
   GC_task_self = me = mach_task_self();
+  GC_ASSERT(me != 0);
 
   r = mach_port_allocate(me, MACH_PORT_RIGHT_RECEIVE, &GC_ports.exception);
   /* TODO: WARN and return FALSE in case of a failure. */
@@ -4691,9 +4816,8 @@ GC_INNER GC_bool GC_dirty_init(void)
        ABORT("mach_port_allocate failed (reply port)");
 #  endif
 
-  /* The exceptions we want to catch */
+  /* The exceptions we want to catch. */
   mask = EXC_MASK_BAD_ACCESS;
-
   r = task_get_exception_ports(me, mask, GC_old_exc_ports.masks,
                                &GC_old_exc_ports.count, GC_old_exc_ports.ports,
                                GC_old_exc_ports.behaviors,
@@ -4705,14 +4829,13 @@ GC_INNER GC_bool GC_dirty_init(void)
                                GC_MACH_THREAD_STATE);
   if (r != KERN_SUCCESS)
     ABORT("task_set_exception_ports failed");
+
   if (pthread_attr_init(&attr) != 0)
     ABORT("pthread_attr_init failed");
   if (pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) != 0)
     ABORT("pthread_attr_setdetachedstate failed");
-
-# undef pthread_create
-  /* This will call the real pthread function, not our wrapper */
-  if (pthread_create(&thread, &attr, GC_mprotect_thread, NULL) != 0)
+  /* This will call the real pthread function, not our wrapper. */
+  if (GC_inner_pthread_create(&thread, &attr, GC_mprotect_thread, NULL) != 0)
     ABORT("pthread_create failed");
   (void)pthread_attr_destroy(&attr);
 
@@ -4754,9 +4877,10 @@ STATIC kern_return_t GC_forward_exception(mach_port_t thread, mach_port_t task,
   thread_state_data_t thread_state;
   mach_msg_type_number_t thread_state_count = THREAD_STATE_MAX;
 
-  for (i=0; i < GC_old_exc_ports.count; i++)
-    if (GC_old_exc_ports.masks[i] & (1 << exception))
+  for (i = 0; i < GC_old_exc_ports.count; i++) {
+    if ((GC_old_exc_ports.masks[i] & ((exception_mask_t)1 << exception)) != 0)
       break;
+  }
   if (i == GC_old_exc_ports.count)
     ABORT("No handler for exception!");
 
@@ -4766,15 +4890,16 @@ STATIC kern_return_t GC_forward_exception(mach_port_t thread, mach_port_t task,
 
   if (behavior == EXCEPTION_STATE || behavior == EXCEPTION_STATE_IDENTITY) {
     r = thread_get_state(thread, flavor, thread_state, &thread_state_count);
-    if(r != KERN_SUCCESS)
+    if (r != KERN_SUCCESS)
       ABORT("thread_get_state failed in forward_exception");
-    }
+  }
 
-  switch(behavior) {
+  switch (behavior) {
     case EXCEPTION_STATE:
-      r = exception_raise_state(port, thread, task, exception, data, data_count,
-                                &flavor, thread_state, thread_state_count,
-                                thread_state, &thread_state_count);
+      r = exception_raise_state(port, thread, task, exception, data,
+                                data_count, &flavor, thread_state,
+                                thread_state_count, thread_state,
+                                &thread_state_count);
       break;
     case EXCEPTION_STATE_IDENTITY:
       r = exception_raise_state_identity(port, thread, task, exception, data,
@@ -4844,7 +4969,7 @@ STATIC kern_return_t GC_forward_exception(mach_port_t thread, mach_port_t task,
 /* This violates the namespace rules but there isn't anything that can  */
 /* be done about it.  The exception handling stuff is hard coded to     */
 /* call this.  catch_exception_raise, catch_exception_raise_state and   */
-/* and catch_exception_raise_state_identity are called from OS.         */
+/* catch_exception_raise_state_identity are called from OS.             */
 GC_API_OSCALL kern_return_t
 catch_exception_raise(mach_port_t exception_port GC_ATTR_UNUSED,
                       mach_port_t thread, mach_port_t task GC_ATTR_UNUSED,
@@ -4869,7 +4994,7 @@ catch_exception_raise(mach_port_t exception_port GC_ATTR_UNUSED,
 
   r = thread_get_state(thread, flavor, (natural_t*)&exc_state,
                        &exc_state_count);
-  if(r != KERN_SUCCESS) {
+  if (r != KERN_SUCCESS) {
     /* The thread is supposed to be suspended while the exception       */
     /* handler is called.  This shouldn't fail.                         */
 #   ifdef BROKEN_EXCEPTION_HANDLING
@@ -4892,12 +5017,12 @@ catch_exception_raise(mach_port_t exception_port GC_ATTR_UNUSED,
       static char *last_fault;
       static int last_fault_count;
 
-      if(addr != last_fault) {
+      if (addr != last_fault) {
         last_fault = addr;
         last_fault_count = 0;
       }
-      if(++last_fault_count < 32) {
-        if(last_fault_count == 1)
+      if (++last_fault_count < 32) {
+        if (last_fault_count == 1)
           WARN("Ignoring KERN_PROTECTION_FAILURE at %p\n", addr);
         return KERN_SUCCESS;
       }
@@ -4922,22 +5047,22 @@ catch_exception_raise(mach_port_t exception_port GC_ATTR_UNUSED,
 
   GC_ASSERT(GC_page_size != 0);
   if (GC_mprotect_state == GC_MP_NORMAL) { /* common case */
-    struct hblk * h = (struct hblk*)((word)addr & ~(GC_page_size-1));
+    struct hblk * h = (struct hblk *)((word)addr & ~(word)(GC_page_size-1));
     size_t i;
 
+#   ifdef CHECKSUMS
+      GC_record_fault(h);
+#   endif
     UNPROTECT(h, GC_page_size);
     for (i = 0; i < divHBLKSZ(GC_page_size); i++) {
       word index = PHT_HASH(h+i);
       async_set_pht_entry_from_index(GC_dirty_pages, index);
     }
-  } else if (GC_mprotect_state == GC_MP_DISCARDING) {
+  } else {
     /* Lie to the thread for now. No sense UNPROTECT()ing the memory
        when we're just going to PROTECT() it again later. The thread
        will just fault again once it resumes */
-  } else {
-    /* Shouldn't happen, i don't think */
-    GC_err_printf("KERN_PROTECTION_FAILURE while world is stopped\n");
-    return FWD();
+    /* Could happen (but rarely) even if the state is GC_MP_STOPPED. */
   }
   return KERN_SUCCESS;
 }
@@ -4990,7 +5115,7 @@ GC_API int GC_CALL GC_get_pages_executable(void)
 /* Call stack save code for debugging.  Should probably be in           */
 /* mach_dep.c, but that requires reorganization.                        */
 
-/* I suspect the following works for most X86 *nix variants, so         */
+/* I suspect the following works for most *nix x86 variants, so         */
 /* long as the frame pointer is explicitly stored.  In the case of gcc, */
 /* compiler flags (e.g. -fomit-frame-pointer) determine whether it is.  */
 #if defined(I386) && defined(LINUX) && defined(SAVE_CALL_CHAIN)
@@ -5067,24 +5192,25 @@ GC_API int GC_CALL GC_get_pages_executable(void)
                 /* you could use something like pthread_getspecific.    */
 # endif
     GC_bool GC_in_save_callers = FALSE;
-#endif
+
+# if defined(THREADS) && defined(DBG_HDRS_ALL)
+#   include "private/dbg_mlc.h"
+
+    /* A dummy version of GC_save_callers() which does not call */
+    /* backtrace().                                             */
+    GC_INNER void GC_save_callers_no_unlock(struct callinfo info[NFRAMES])
+    {
+      GC_ASSERT(I_HOLD_LOCK());
+      info[0].ci_pc = (word)(&GC_save_callers_no_unlock);
+      BZERO(&info[1], sizeof(void *) * (NFRAMES - 1));
+    }
+# endif
+#endif /* REDIRECT_MALLOC */
 
 GC_INNER void GC_save_callers(struct callinfo info[NFRAMES])
 {
   void * tmp_info[NFRAMES + 1];
   int npcs, i;
-# define IGNORE_FRAMES 1
-
-  /* We retrieve NFRAMES+1 pc values, but discard the first, since it   */
-  /* points to our own frame.                                           */
-# ifdef REDIRECT_MALLOC
-    if (GC_in_save_callers) {
-      info[0].ci_pc = (word)(&GC_save_callers);
-      for (i = 1; i < NFRAMES; ++i) info[i].ci_pc = 0;
-      return;
-    }
-    GC_in_save_callers = TRUE;
-# endif
 
   GC_ASSERT(I_HOLD_LOCK());
                 /* backtrace may call dl_iterate_phdr which is also     */
@@ -5092,11 +5218,28 @@ GC_INNER void GC_save_callers(struct callinfo info[NFRAMES])
                 /* dl_iterate_phdr is not guaranteed to be reentrant.   */
 
   GC_STATIC_ASSERT(sizeof(struct callinfo) == sizeof(void *));
-  npcs = backtrace((void **)tmp_info, NFRAMES + IGNORE_FRAMES);
-  if (npcs > IGNORE_FRAMES)
-    BCOPY(&tmp_info[IGNORE_FRAMES], info,
-          (npcs - IGNORE_FRAMES) * sizeof(void *));
-  for (i = npcs - IGNORE_FRAMES; i < NFRAMES; ++i) info[i].ci_pc = 0;
+# ifdef REDIRECT_MALLOC
+    if (GC_in_save_callers) {
+      info[0].ci_pc = (word)(&GC_save_callers);
+      for (i = 1; i < NFRAMES; ++i) info[i].ci_pc = 0;
+      return;
+    }
+    GC_in_save_callers = TRUE;
+    /* backtrace() might call a redirected malloc. */
+    UNLOCK();
+    npcs = backtrace((void **)tmp_info, NFRAMES + 1);
+    LOCK();
+# else
+    npcs = backtrace((void **)tmp_info, NFRAMES + 1);
+# endif
+  /* We retrieve NFRAMES+1 pc values, but discard the first one, since  */
+  /* it points to our own frame.                                        */
+  i = 0;
+  if (npcs > 1) {
+    i = npcs - 1;
+    BCOPY(&tmp_info[1], info, (unsigned)i * sizeof(void *));
+  }
+  for (; i < NFRAMES; ++i) info[i].ci_pc = 0;
 # ifdef REDIRECT_MALLOC
     GC_in_save_callers = FALSE;
 # endif
@@ -5179,7 +5322,7 @@ GC_INNER void GC_print_callers(struct callinfo info[NFRAMES])
       GC_err_printf("\tCall chain at allocation:\n");
 #   endif
     for (i = 0; i < NFRAMES; i++) {
-#       if defined(LINUX) && !defined(SMALL_CONFIG)
+#       ifdef CALLINFO_USE_ADDR2LINE
           GC_bool stop = FALSE;
 #       endif
 
@@ -5222,7 +5365,7 @@ GC_INNER void GC_print_callers(struct callinfo info[NFRAMES])
             buf[sizeof(buf) - 1] = '\0';
             name = buf;
           }
-#         if defined(LINUX) && !defined(SMALL_CONFIG)
+#         ifdef CALLINFO_USE_ADDR2LINE
             /* Try for a line number. */
             do {
                 FILE *pipe;
@@ -5320,7 +5463,7 @@ GC_INNER void GC_print_callers(struct callinfo info[NFRAMES])
 #               endif
                 name = result_buf;
             } while (0);
-#         endif /* LINUX */
+#         endif
           GC_err_printf("\t\t%s\n", name);
 #         if defined(GC_HAVE_BUILTIN_BACKTRACE) \
              && !defined(GC_BACKTRACE_SYMBOLS_BROKEN)
@@ -5328,7 +5471,7 @@ GC_INNER void GC_print_callers(struct callinfo info[NFRAMES])
               free(sym_name);   /* May call GC_[debug_]free; that's OK  */
 #         endif
         }
-#       if defined(LINUX) && !defined(SMALL_CONFIG)
+#       ifdef CALLINFO_USE_ADDR2LINE
           if (stop)
             break;
 #       endif

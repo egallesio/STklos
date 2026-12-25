@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta http-equiv="X-UA-Compatible" content="IE=edge">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="generator" content="Asciidoctor 2.0.18">
+<meta name="generator" content="Asciidoctor 2.0.23">
 <meta name="author" content="Jeronimo Pellegrini">
 <title>Hacking STklos</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Open+Sans:300,300italic,400,400italic,600,600italic%7CNoto+Serif:400,400italic,700,700italic%7CDroid+Sans+Mono:400,700">
@@ -141,7 +141,7 @@ p a>code:hover{color:rgba(0,0,0,.9)}
 #content::before{content:none}
 #header>h1:first-child{color:rgba(0,0,0,.85);margin-top:2.25rem;margin-bottom:0}
 #header>h1:first-child+#toc{margin-top:8px;border-top:1px solid #dddddf}
-#header>h1:only-child,body.toc2 #header>h1:nth-last-child(2){border-bottom:1px solid #dddddf;padding-bottom:8px}
+#header>h1:only-child{border-bottom:1px solid #dddddf;padding-bottom:8px}
 #header .details{border-bottom:1px solid #dddddf;line-height:1.45;padding-top:.25em;padding-bottom:.25em;padding-left:.25em;color:rgba(0,0,0,.6);display:flex;flex-flow:row wrap}
 #header .details span:first-child{margin-left:-.125em}
 #header .details span.email a{color:rgba(0,0,0,.85)}
@@ -163,6 +163,7 @@ p a>code:hover{color:rgba(0,0,0,.9)}
 #toctitle{color:#7a2518;font-size:1.2em}
 @media screen and (min-width:768px){#toctitle{font-size:1.375em}
 body.toc2{padding-left:15em;padding-right:0}
+body.toc2 #header>h1:nth-last-child(2){border-bottom:1px solid #dddddf;padding-bottom:8px}
 #toc.toc2{margin-top:0!important;background:#f8f8f7;position:fixed;width:15em;left:0;top:0;border-right:1px solid #e7e7e9;border-top-width:0!important;border-bottom-width:0!important;z-index:1000;padding:1.25em 1em;height:100%;overflow:auto}
 #toc.toc2 #toctitle{margin-top:0;margin-bottom:.8rem;font-size:1.2em}
 #toc.toc2>ul{font-size:.9em;margin-bottom:0}
@@ -209,13 +210,10 @@ table.tableblock.fit-content>caption.title{white-space:nowrap;width:0}
 .admonitionblock>table td.content{padding-left:1.125em;padding-right:1.25em;border-left:1px solid #dddddf;color:rgba(0,0,0,.6);word-wrap:anywhere}
 .admonitionblock>table td.content>:last-child>:last-child{margin-bottom:0}
 .exampleblock>.content{border:1px solid #e6e6e6;margin-bottom:1.25em;padding:1.25em;background:#fff;border-radius:4px}
-.exampleblock>.content>:first-child{margin-top:0}
-.exampleblock>.content>:last-child{margin-bottom:0}
 .sidebarblock{border:1px solid #dbdbd6;margin-bottom:1.25em;padding:1.25em;background:#f3f3f2;border-radius:4px}
-.sidebarblock>:first-child{margin-top:0}
-.sidebarblock>:last-child{margin-bottom:0}
 .sidebarblock>.content>.title{color:#7a2518;margin-top:0;text-align:center}
-.exampleblock>.content>:last-child>:last-child,.exampleblock>.content .olist>ol>li:last-child>:last-child,.exampleblock>.content .ulist>ul>li:last-child>:last-child,.exampleblock>.content .qlist>ol>li:last-child>:last-child,.sidebarblock>.content>:last-child>:last-child,.sidebarblock>.content .olist>ol>li:last-child>:last-child,.sidebarblock>.content .ulist>ul>li:last-child>:last-child,.sidebarblock>.content .qlist>ol>li:last-child>:last-child{margin-bottom:0}
+.exampleblock>.content>:first-child,.sidebarblock>.content>:first-child{margin-top:0}
+.exampleblock>.content>:last-child,.exampleblock>.content>:last-child>:last-child,.exampleblock>.content .olist>ol>li:last-child>:last-child,.exampleblock>.content .ulist>ul>li:last-child>:last-child,.exampleblock>.content .qlist>ol>li:last-child>:last-child,.sidebarblock>.content>:last-child,.sidebarblock>.content>:last-child>:last-child,.sidebarblock>.content .olist>ol>li:last-child>:last-child,.sidebarblock>.content .ulist>ul>li:last-child>:last-child,.sidebarblock>.content .qlist>ol>li:last-child>:last-child{margin-bottom:0}
 .literalblock pre,.listingblock>.content>pre{border-radius:4px;overflow-x:auto;padding:1em;font-size:.8125em}
 @media screen and (min-width:768px){.literalblock pre,.listingblock>.content>pre{font-size:.90625em}}
 @media screen and (min-width:1280px){.literalblock pre,.listingblock>.content>pre{font-size:1em}}
@@ -331,7 +329,7 @@ a.image{text-decoration:none;display:inline-block}
 a.image object{pointer-events:none}
 sup.footnote,sup.footnoteref{font-size:.875em;position:static;vertical-align:super}
 sup.footnote a,sup.footnoteref a{text-decoration:none}
-sup.footnote a:active,sup.footnoteref a:active{text-decoration:underline}
+sup.footnote a:active,sup.footnoteref a:active,#footnotes .footnote a:first-of-type:active{text-decoration:underline}
 #footnotes{padding-top:.75em;padding-bottom:.75em;margin-bottom:.625em}
 #footnotes hr{width:20%;min-width:6.25em;margin:-.25em 0 .75em;border-width:1px 0 0}
 #footnotes .footnote{padding:0 .375em 0 .225em;line-height:1.3334;font-size:.875em;margin-left:1.2em;margin-bottom:.2em}
@@ -394,7 +392,7 @@ b.conum *{color:inherit!important}
 dt,th.tableblock,td.content,div.footnote{text-rendering:optimizeLegibility}
 h1,h2,p,td.content,span.alt,summary{letter-spacing:-.01em}
 p strong,td.content strong,div.footnote strong{letter-spacing:-.005em}
-p,blockquote,dt,td.content,span.alt,summary{font-size:1.0625rem}
+p,blockquote,dt,td.content,td.hdlist1,span.alt,summary{font-size:1.0625rem}
 p{margin-bottom:1.25rem}
 .sidebarblock p,.sidebarblock dt,.sidebarblock td.content,p.tableblock{font-size:1em}
 .exampleblock>.content{background:#fffef7;border-color:#e0e0dc;box-shadow:0 1px 4px #e0e0dc}
@@ -438,296 +436,9 @@ body.book #toc,body.book #preamble,body.book h1.sect0,body.book .sect1>h2{page-b
 </style>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css">
 <style>
-pre.rouge table td { padding: 5px; }
-pre.rouge table pre { margin: 0; }
-pre.rouge .c, pre.rouge .ch, pre.rouge .cd, pre.rouge .cpf {
-  color: #75715e;
-  font-style: italic;
-}
-pre.rouge .cm {
-  color: #75715e;
-  font-style: italic;
-}
-pre.rouge .c1 {
-  color: #75715e;
-  font-style: italic;
-}
-pre.rouge .cp {
-  color: #75715e;
-  font-weight: bold;
-}
-pre.rouge .cs {
-  color: #75715e;
-  font-weight: bold;
-  font-style: italic;
-}
-pre.rouge .err {
-  color: #960050;
-  background-color: #1e0010;
-}
-pre.rouge .gi {
-  color: #ffffff;
-  background-color: #324932;
-}
-pre.rouge .gd {
-  color: #ffffff;
-  background-color: #493131;
-}
-pre.rouge .ge {
-  color: #000000;
-  font-style: italic;
-}
-pre.rouge .gr {
-  color: #aa0000;
-}
-pre.rouge .gt {
-  color: #aa0000;
-}
-pre.rouge .gh {
-  color: #999999;
-}
-pre.rouge .go {
-  color: #888888;
-}
-pre.rouge .gp {
-  color: #555555;
-}
-pre.rouge .gs {
-  font-weight: bold;
-}
-pre.rouge .gu {
-  color: #aaaaaa;
-}
-pre.rouge .k, pre.rouge .kv {
-  color: #66d9ef;
-  font-weight: bold;
-}
-pre.rouge .kc {
-  color: #66d9ef;
-  font-weight: bold;
-}
-pre.rouge .kd {
-  color: #66d9ef;
-  font-weight: bold;
-}
-pre.rouge .kp {
-  color: #66d9ef;
-  font-weight: bold;
-}
-pre.rouge .kr {
-  color: #66d9ef;
-  font-weight: bold;
-}
-pre.rouge .kt {
-  color: #66d9ef;
-  font-weight: bold;
-}
-pre.rouge .kn {
-  color: #f92672;
-  font-weight: bold;
-}
-pre.rouge .ow {
-  color: #f92672;
-  font-weight: bold;
-}
-pre.rouge .o {
-  color: #f92672;
-  font-weight: bold;
-}
-pre.rouge .mf {
-  color: #ae81ff;
-}
-pre.rouge .mh {
-  color: #ae81ff;
-}
-pre.rouge .il {
-  color: #ae81ff;
-}
-pre.rouge .mi {
-  color: #ae81ff;
-}
-pre.rouge .mo {
-  color: #ae81ff;
-}
-pre.rouge .m, pre.rouge .mb, pre.rouge .mx {
-  color: #ae81ff;
-}
-pre.rouge .se {
-  color: #ae81ff;
-}
-pre.rouge .sa {
-  color: #66d9ef;
-  font-weight: bold;
-}
-pre.rouge .sb {
-  color: #e6db74;
-}
-pre.rouge .sc {
-  color: #e6db74;
-}
-pre.rouge .sd {
-  color: #e6db74;
-}
-pre.rouge .s2 {
-  color: #e6db74;
-}
-pre.rouge .sh {
-  color: #e6db74;
-}
-pre.rouge .si {
-  color: #e6db74;
-}
-pre.rouge .sx {
-  color: #e6db74;
-}
-pre.rouge .sr {
-  color: #e6db74;
-}
-pre.rouge .s1 {
-  color: #e6db74;
-}
-pre.rouge .ss {
-  color: #e6db74;
-}
-pre.rouge .s, pre.rouge .dl {
-  color: #e6db74;
-}
-pre.rouge .na {
-  color: #a6e22e;
-}
-pre.rouge .nc {
-  color: #a6e22e;
-  font-weight: bold;
-}
-pre.rouge .nd {
-  color: #a6e22e;
-  font-weight: bold;
-}
-pre.rouge .ne {
-  color: #a6e22e;
-  font-weight: bold;
-}
-pre.rouge .nf, pre.rouge .fm {
-  color: #a6e22e;
-  font-weight: bold;
-}
-pre.rouge .no {
-  color: #66d9ef;
-}
-pre.rouge .bp {
-  color: #f8f8f2;
-}
-pre.rouge .nb {
-  color: #f8f8f2;
-}
-pre.rouge .ni {
-  color: #f8f8f2;
-}
-pre.rouge .nn {
-  color: #f8f8f2;
-}
-pre.rouge .vc {
-  color: #f8f8f2;
-}
-pre.rouge .vg {
-  color: #f8f8f2;
-}
-pre.rouge .vi {
-  color: #f8f8f2;
-}
-pre.rouge .nv, pre.rouge .vm {
-  color: #f8f8f2;
-}
-pre.rouge .w {
-  color: #f8f8f2;
-}
-pre.rouge .nl {
-  color: #f8f8f2;
-  font-weight: bold;
-}
-pre.rouge .nt {
-  color: #f92672;
-}
-pre.rouge {
-  color: #f8f8f2;
-  background-color: #49483e;
-}
+  /* Customize default CSS */
+  .sidebarblock { margin-top: -1em; }
 </style>
-<!-- Generate a nice TOC -->
-<script src="https://code.jquery.com/jquery-1.11.3.min.js"></script>
-<script src="https://code.jquery.com/ui/1.11.4/jquery-ui.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jquery.tocify/1.9.0/javascripts/jquery.tocify.min.js"></script>
-<!-- We do not need the tocify CSS because the asciidoc CSS already provides most of what we neeed -->
-
-<style>
-.tocify-header {
-    font-style: italic;
-}
-
-.tocify-subheader {
-    font-style: normal;
-    font-size: 90%;
-}
-
-.tocify ul {
-    margin: 0;
- }
-
-.tocify-focus {
-    color: #7a2518;
-    background-color: rgba(0, 0, 0, 0.1);
-}
-
-.tocify-focus > a {
-    color: #7a2518;
-}
-</style>
-
-<script type="text/javascript">
-    $(function () {
-        // Add a new container for the tocify toc into the existing toc so we can re-use its
-        // styling
-        $("#toc").append("<div id='generated-toc'></div>");
-        $("#generated-toc").tocify({
-            extendPage: true,
-            context: "#content",
-            highlightOnScroll: true,
-            hideEffect: "slideUp",
-            // Use the IDs that asciidoc already provides so that TOC links and intra-document
-            // links are the same. Anything else might confuse users when they create bookmarks.
-            hashGenerator: function(text, element) {
-                return $(element).attr("id");
-            },
-            // Smooth scrolling doesn't work properly if we use the asciidoc IDs
-            smoothScroll: false,
-            // Set to 'none' to use the tocify classes
-            theme: "none",
-            // Handle book (may contain h1) and article (only h2 deeper)
-            selectors: $( "#content" ).has( "h1" ).size() > 0 ? "h1,h2,h3,h4,h5" : "h2,h3,h4,h5",
-            ignoreSelector: ".discrete"
-        });
-
-        // Switch between static asciidoc toc and dynamic tocify toc based on browser size
-        // This is set to match the media selectors in the asciidoc CSS
-        // Without this, we keep the dynamic toc even if it is moved from the side to preamble
-        // position which will cause odd scrolling behavior
-        var handleTocOnResize = function() {
-            if ($(document).width() < 768) {
-                $("#generated-toc").hide();
-                $(".sectlevel0").show();
-                $(".sectlevel1").show();
-            }
-            else {
-                $("#generated-toc").show();
-                $(".sectlevel0").hide();
-                $(".sectlevel1").hide();
-            }
-        }
-
-        $(window).resize(handleTocOnResize);
-        handleTocOnResize();
-    });
-</script>
 </head>
 <body class="book toc2 toc-left">
 <div id="header">
@@ -753,9 +464,10 @@ pre.rouge {
 <ul class="sectlevel2">
 <li><a href="#_adding_modules">5.1. Adding modules</a></li>
 <li><a href="#_module_placement_in_the_tree">5.2. Module placement in the tree</a></li>
-<li><a href="#_adding_srfis">5.3. Adding SRFIs</a></li>
-<li><a href="#_mixed_srfis_scheme_and_c">5.4. Mixed SRFIs (Scheme and C)</a></li>
-<li><a href="#_documentation">5.5. Documentation</a></li>
+<li><a href="#_adding_tests">5.3. Adding tests</a></li>
+<li><a href="#_adding_srfis">5.4. Adding SRFIs</a></li>
+<li><a href="#_mixed_srfis_scheme_and_c">5.5. Mixed SRFIs (Scheme and C)</a></li>
+<li><a href="#_documentation">5.6. Documentation</a></li>
 </ul>
 </li>
 <li><a href="#_writing_primitives_in_c">6. Writing primitives in C</a>
@@ -777,9 +489,22 @@ pre.rouge {
 <ul class="sectlevel2">
 <li><a href="#_the_compiler">9.1. The compiler</a></li>
 <li><a href="#_peephole_optimizer">9.2. Peephole optimizer</a></li>
+<li><a href="#_source_rewriter">9.3. Source rewriter</a></li>
 </ul>
 </li>
-<li><a href="#_garbage_collection">10. Garbage collection</a></li>
+<li><a href="#_syntax">10. Syntax</a>
+<ul class="sectlevel2">
+<li><a href="#_fundamental_non_hygienic_macros">10.1. Fundamental, non-hygienic macros</a></li>
+<li><a href="#_hygienic_macros_syntax_rules">10.2. Hygienic macros (<code>syntax-rules</code>)</a></li>
+</ul>
+</li>
+<li><a href="#_garbage_collection">11. Garbage collection</a></li>
+<li><a href="#_c_variables_for_conditional_compilation">12. C variables for conditional compilation</a>
+<ul class="sectlevel2">
+<li><a href="#_detecting_libffi_libgmp_dynamic_loading">12.1. Detecting libffi, libgmp, dynamic loading</a></li>
+<li><a href="#_statistics_gathering">12.2. Statistics gathering</a></li>
+</ul>
+</li>
 </ul>
 </div>
 </div>
@@ -814,7 +539,7 @@ on the same project across various editors and IDEs).</p>
 <div class="ulist">
 <ul>
 <li>
-<p><code>doc</code> – documentation, written mostly in Skribe</p>
+<p><code>doc</code> – documentation, written mostly in asciidoctor</p>
 </li>
 <li>
 <p><code>etc</code> – various sample files for specific needs</p>
@@ -837,7 +562,7 @@ program up to high-level things like modules implementing libraries and
 SRFIs</p>
 </li>
 <li>
-<p><code>pcre</code> – <code>libpcre</code> (a local copy)</p>
+<p><code>pcre2</code> – <code>libpcre</code> (a local copy)</p>
 </li>
 <li>
 <p><code>pkgman</code> – the package manager</p>
@@ -919,9 +644,9 @@ the rest of the program.</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="cp">#ifdef STK_DEBUG
-</span><span class="p">...</span>
-<span class="cp">#endif</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">#ifdef STK_DEBUG
+...
+#endif</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1041,11 +766,127 @@ directory and include it in the list of loaded files in <code>do-test.stk</code>
 <li>
 <p>SRFIs go into <code>lib/srfi</code></p>
 </li>
+<li>
+<p>Tests go into <code>tests/lib</code>, <code>tests/lib/scheme</code> or <code>tests/stklos</code></p>
+</li>
 </ul>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_adding_srfis">5.3. Adding SRFIs</h3>
+<h3 id="_adding_tests">5.3. Adding tests</h3>
+<div class="paragraph">
+<p>In order to add a test suite for a new library <code>(stklos foo)</code>:</p>
+</div>
+<div class="olist arabic">
+<ol class="arabic">
+<li>
+<p>The test suite must include <code>(require "test")</code> in the beginning of the file</p>
+</li>
+<li>
+<p>The macros <code>test</code>, <code>test/error</code> and <code>test/compile-error</code> can be
+used to perform tests</p>
+</li>
+<li>
+<p>The macros <code>test-section</code> <code>test-subsection</code> and <code>test-section-end</code>
+are used to indicate the sections of the test suite</p>
+</li>
+<li>
+<p>If the new libray is a SRFI, it will be automatically included in the full
+test suite. If it is a new library, it needs to be included in <code>do-test.stk</code></p>
+</li>
+</ol>
+</div>
+<div class="paragraph">
+<p>The following is a fictitious example of a test module.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">(require "test") ; so we can perform tests individually
+
+(test-section "Addition")
+
+
+(test-subsection "Integers")
+
+;; Remember this from school, long time ago:
+(test "simple integer addition"  ; test name
+     2                           ; expected result
+     (+ 1 1))                    ; expression to be tested
+
+;; For expected errors, we use `test/error`
+;; Checking that this is not Perl:
+(test/error "addition: string + number" ; test-name
+          (+ 1 "1"))                    ; expression to be tested
+
+;; (if) will cause a compiler error, so we can use neither `test` nor
+;; `test-error` here. We use `test-compiler-error`
+(test/compile-error "addition causing compiler error"
+                (+ (if) 1))
+
+
+(test-subsection "Rationals")
+
+(test "simple rational addition"
+     5/9
+     (+ 2/9 3/9))
+
+(test-section-end)</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The output will be:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>======================================================================
+==== Testing Addition  ===============================================
+======================================================================
+
+==== Testing Addition  ...
+--------------------------------------------------
+---- Integers
+--------------------------------------------------
+
+  testing simple integer addition expects 2 ==&gt; OK.
+  testing addition: string + number expects failure ==&gt; OK.
+  testing addition causing compiler error expects failure ==&gt; OK.
+
+--------------------------------------------------
+---- Rationals
+--------------------------------------------------
+
+  testing simple rational addition expects 5/9 ==&gt; OK.
+passed
+passed</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Note that we cannot detect read errors, as in <code>(+ #e1__0)</code>.</p>
+</div>
+<div class="paragraph">
+<p>Tests can be performed individually:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code>$ stklos -f test-box.stk
+
+======================================================================
+==== Testing Boxes  ==================================================
+======================================================================
+
+==== Testing Boxes  ...
+  testing make-box expects "#&amp;10" ==&gt; OK.
+  testing make-constant-box expects "#&amp;10" ==&gt; OK.
+  testing reader expects #&amp;100 ==&gt; OK.
+  testing equal?.1 expects #f ==&gt; OK.
+  testing equal?.2 expects #t ==&gt; OK.
+passed
+passed</code></pre>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_adding_srfis">5.4. Adding SRFIs</h3>
 <div class="paragraph">
 <p>In order to add SRFI 9999 to STklos,</p>
 </div>
@@ -1059,7 +900,7 @@ directory and include it in the list of loaded files in <code>do-test.stk</code>
 <code>SRC_OSTK</code>, in <code>lib/srfi/Makefile.am</code></p>
 </li>
 <li>
-<p>Add a line describing it in <code>lib/srfis.stk</code> (the format is described
+<p>Add a line describing it in <code>etc/srfis.stk</code> (the format is described
 in the file itself).</p>
 </li>
 <li>
@@ -1069,7 +910,7 @@ in the file itself).</p>
 </ul>
 </div>
 <div class="paragraph">
-<p>For new SRFIs, adding its description in <code>lib/srfis.stk</code> suffices to
+<p>For new SRFIs, adding its description in <code>etc/srfis.stk</code> suffices to
 update</p>
 </div>
 <div class="ulist">
@@ -1087,7 +928,7 @@ update</p>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_mixed_srfis_scheme_and_c">5.4. Mixed SRFIs (Scheme and C)</h3>
+<h3 id="_mixed_srfis_scheme_and_c">5.5. Mixed SRFIs (Scheme and C)</h3>
 <div class="paragraph">
 <p>To add a mixed SRFI 8888,</p>
 </div>
@@ -1107,7 +948,7 @@ written in C and Scheme'' (variables `SRC_C</code>, <code>SRC_C_STK</code>, and
 </ul>
 </div>
 <div class="sect3">
-<h4 id="_content_of_the_scheme_file">5.4.1. Content of the Scheme file</h4>
+<h4 id="_content_of_the_scheme_file">5.5.1. Content of the Scheme file</h4>
 <div class="paragraph">
 <p>The Scheme file will be compiled as a byte-code stream embedded in C.
 Here, the compiled file will be called <code>$DIR/srfi-170-incl.c</code>. It is
@@ -1115,7 +956,7 @@ built by the <code>utils/tmpcomp</code> script with</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="sh">../../utils/tmpcomp <span class="nt">-o</span> srfi-170-incl.c <span class="nv">$DIR</span>/srfi-170.stk</code></pre>
+<pre class="rouge highlight"><code data-lang="sh">../../utils/tmpcomp -o srfi-170-incl.c $DIR/srfi-170.stk</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1128,7 +969,7 @@ of this file.</p>
 </div>
 </div>
 <div class="sect3">
-<h4 id="_content_of_the_c_file">5.4.2. Content of the C file</h4>
+<h4 id="_content_of_the_c_file">5.5.2. Content of the C file</h4>
 <div class="paragraph">
 <p>The C file must follow the conventions of dynamically loadable code as
 shown in the example in the <code>/etc</code> directory.</p>
@@ -1151,7 +992,7 @@ invocation:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c">    <span class="n">STk_execute_C_bytecode</span><span class="p">(</span><span class="n">__module_consts</span><span class="p">,</span> <span class="n">__module_code</span><span class="p">);</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">    STk_execute_C_bytecode(__module_consts, __module_code);</code></pre>
 </div>
 </div>
 <div class="ulist">
@@ -1170,21 +1011,21 @@ compiler warning about an unresolved reference.</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="n">MODULE_ENTRY_START</span><span class="p">(</span><span class="s">"srfi/25"</span><span class="p">)</span>
-<span class="p">{</span>
-  <span class="n">SCM</span> <span class="n">module</span> <span class="o">=</span>  <span class="n">STk_create_module</span><span class="p">(</span><span class="n">STk_intern</span><span class="p">(</span><span class="s">"srfi/25"</span><span class="p">));</span>
-  <span class="n">STk_export_all_symbols</span><span class="p">(</span><span class="n">module</span><span class="p">);</span>
+<pre class="rouge highlight"><code data-lang="c">MODULE_ENTRY_START("srfi/25")
+{
+  SCM module =  STk_create_module(STk_intern("srfi/25"));
+  STk_export_all_symbols(module);
 
-  <span class="n">ADD_PRIMITIVE_IN_MODULE</span><span class="p">(...);</span>
-  <span class="p">...</span>
-  <span class="p">...</span>
+  ADD_PRIMITIVE_IN_MODULE(...);
+  ...
+  ...
 
-  <span class="cm">/* Execute Scheme code */</span>
-  <span class="n">STk_execute_C_bytecode</span><span class="p">(</span><span class="n">__module_consts</span><span class="p">,</span> <span class="n">__module_code</span><span class="p">);</span>
-<span class="p">}</span>
-<span class="n">MODULE_ENTRY_END</span>
+  /* Execute Scheme code */
+  STk_execute_C_bytecode(__module_consts, __module_code);
+}
+MODULE_ENTRY_END
 
-<span class="n">DEFINE_MODULE_INFO</span></code></pre>
+DEFINE_MODULE_INFO</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1193,13 +1034,13 @@ compiler warning about an unresolved reference.</p>
 </div>
 </div>
 <div class="sect2">
-<h3 id="_documentation">5.5. Documentation</h3>
+<h3 id="_documentation">5.6. Documentation</h3>
 <div class="sect3">
-<h4 id="_documenting_srfis_in_srfi_skb">5.5.1. Documenting SRFIs in <code>srfi.skb</code></h4>
+<h4 id="_documenting_srfis_in_srfi_adoc">5.6.1. Documenting SRFIs in <code>srfi.adoc</code></h4>
 <div class="paragraph">
 <p>General documentation is automatically generated for SRFIs. If you need
 to give a precision specific to a given SRFI, add it to the end of the
-<code>doc/skb/srfi.skb</code> file using the <code>gen-srfi-documentation</code> function.</p>
+<code>doc/refman/srfi.adoc</code> file using the <code>gen-srfi-documentation</code> function.</p>
 </div>
 <div class="paragraph">
 <p>Note that the documentation is written in Skribe tool which is no more
@@ -1208,14 +1049,14 @@ HTML and PDF documentation is rebuilt from time to time by @egallesio.</p>
 </div>
 </div>
 <div class="sect3">
-<h4 id="_documenting_primitives_written_in_c">5.5.2. Documenting primitives written in C</h4>
+<h4 id="_documenting_primitives_written_in_c">5.6.2. Documenting primitives written in C</h4>
 <div class="paragraph">
 <p>Before <code>DEFINE_PRIMITIVE</code>, add a comment similar to the others you see
 in the C files. An example:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="cm">/*
+<pre class="rouge highlight"><code data-lang="c">/*
 &lt;doc EXT bignum?
  * (bignum? x)
  *
@@ -1227,11 +1068,11 @@ in the C files. An example:</p>
  * (bignum? "no")             =&gt; |#f|
  * @end lisp
 doc&gt;
-*/</span>
-<span class="n">DEFINE_PRIMITIVE</span><span class="p">(</span><span class="s">"bignum?"</span><span class="p">,</span> <span class="n">bignump</span><span class="p">,</span> <span class="n">subr1</span><span class="p">,</span> <span class="p">(</span><span class="n">SCM</span> <span class="n">x</span><span class="p">))</span>
-<span class="p">{</span>
-  <span class="k">return</span> <span class="n">MAKE_BOOLEAN</span><span class="p">(</span><span class="n">BIGNUMP</span><span class="p">(</span><span class="n">x</span><span class="p">));</span>
-<span class="p">}</span></code></pre>
+*/
+DEFINE_PRIMITIVE("bignum?", bignump, subr1, (SCM x))
+{
+  return MAKE_BOOLEAN(BIGNUMP(x));
+}</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1252,10 +1093,10 @@ example of usage.</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="n">DEFINE_PRIMITIVE</span><span class="p">(</span><span class="s">"fixnum?"</span><span class="p">,</span> <span class="n">fixnump</span><span class="p">,</span> <span class="n">subr1</span><span class="p">,</span> <span class="p">(</span><span class="n">SCM</span> <span class="n">obj</span><span class="p">))</span>
-<span class="p">{</span>
-  <span class="k">return</span> <span class="n">MAKE_BOOLEAN</span><span class="p">(</span><span class="n">INTP</span><span class="p">(</span><span class="n">obj</span><span class="p">));</span>
-<span class="p">}</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">DEFINE_PRIMITIVE("fixnum?", fixnump, subr1, (SCM obj))
+{
+  return MAKE_BOOLEAN(INTP(obj));
+}</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1286,7 +1127,7 @@ all Scheme objects in STklos).</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="n">ADD_PRIMITIVE</span><span class="p">(</span><span class="n">fixnump</span><span class="p">);</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">ADD_PRIMITIVE(fixnump);</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1299,10 +1140,10 @@ all Scheme objects in STklos).</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="n">DEFINE_PRIMITIVE</span><span class="p">(</span><span class="s">"fixnum?"</span><span class="p">,</span> <span class="n">fixnump</span><span class="p">,</span> <span class="n">subr1</span><span class="p">,</span> <span class="p">(</span><span class="n">SCM</span> <span class="n">obj</span><span class="p">))</span>
-<span class="p">{</span> <span class="p">...</span> <span class="p">}</span>
+<pre class="rouge highlight"><code data-lang="c">DEFINE_PRIMITIVE("fixnum?", fixnump, subr1, (SCM obj))
+{ ... }
 
-<span class="n">ADD_PRIMITIVE</span><span class="p">(</span><span class="n">fixnump</span><span class="p">);</span></code></pre>
+ADD_PRIMITIVE(fixnump);</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1311,7 +1152,7 @@ function name:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="k">if</span> <span class="p">(</span><span class="n">STk_fixnump</span><span class="p">(</span><span class="n">obj</span><span class="p">)</span> <span class="o">==</span> <span class="n">STk_false</span><span class="p">)</span> <span class="p">...</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">if (STk_fixnump(obj) == STk_false) ...</code></pre>
 </div>
 </div>
 </div>
@@ -1325,7 +1166,7 @@ function name:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="k">return</span> <span class="n">STk_n_values</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">res</span><span class="p">,</span> <span class="n">STk_eof</span><span class="p">)</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">return STk_n_values(2, res, STk_eof)</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1333,7 +1174,7 @@ function name:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="k">return</span> <span class="nf">STk_n_values</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">res</span><span class="p">,</span> <span class="n">delim</span><span class="p">);</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">return STk_n_values(2, res, delim);</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1354,8 +1195,8 @@ in <code>vm.c</code>) does this.</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="scheme"><span class="p">(</span><span class="k">define</span> <span class="p">(</span><span class="nf">my-proc</span> <span class="nv">x</span> <span class="nv">y</span> <span class="nv">z</span><span class="p">)</span>        <span class="c1">;; takes three arguments</span>
-  <span class="p">(</span><span class="nb">values</span> <span class="p">(</span><span class="nb">+</span> <span class="nv">x</span> <span class="nv">y</span><span class="p">)</span> <span class="p">(</span><span class="nb">-</span> <span class="nv">y</span> <span class="nv">z</span><span class="p">)))</span>    <span class="c1">;; returns two values</span></code></pre>
+<pre class="rouge highlight"><code data-lang="scheme">(define (my-proc x y z)        ;; takes three arguments
+  (values (+ x y) (- y z)))    ;; returns two values</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1364,19 +1205,19 @@ in <code>vm.c</code>) does this.</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="n">SCM</span> <span class="n">a</span> <span class="o">=</span> <span class="n">MAKE_INT</span><span class="p">(</span><span class="mi">10</span><span class="p">);</span>
-<span class="n">SCM</span> <span class="n">b</span> <span class="o">=</span> <span class="n">MAKE_INT</span><span class="p">(</span><span class="mi">20</span><span class="p">);</span>
-<span class="n">SCM</span> <span class="n">c</span> <span class="o">=</span> <span class="n">MAKE_INT</span><span class="p">(</span><span class="mi">30</span><span class="p">);</span>
+<pre class="rouge highlight"><code data-lang="c">SCM a = MAKE_INT(10);
+SCM b = MAKE_INT(20);
+SCM c = MAKE_INT(30);
 
-<span class="cm">/* Define a Scheme vector to hold EXACTLY two values: */</span>
-<span class="n">SCM</span> <span class="n">results</span> <span class="o">=</span> <span class="n">STk_makevect</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="nb">NULL</span><span class="p">);</span>
+/* Define a Scheme vector to hold EXACTLY two values: */
+SCM results = STk_makevect(2, NULL);
 
-<span class="n">VECTOR_DATA</span><span class="p">(</span><span class="n">results</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span> <span class="o">=</span> <span class="n">STk_false</span><span class="p">;</span>
-<span class="n">VECTOR_DATA</span><span class="p">(</span><span class="n">results</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span> <span class="o">=</span> <span class="n">STk_false</span><span class="p">;</span>
+VECTOR_DATA(results)[0] = STk_false;
+VECTOR_DATA(results)[1] = STk_false;
 
-<span class="cm">/* Call the procedure proc, passing 3 arguments; proc */</span>
-<span class="n">STk_values2vector</span> <span class="p">(</span> <span class="n">STk_C_apply</span><span class="p">(</span><span class="n">proc</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">c</span><span class="p">),</span>
-                    <span class="n">results</span> <span class="p">);</span></code></pre>
+/* Call the procedure proc, passing 3 arguments; proc */
+STk_values2vector ( STk_C_apply(proc, 3, a, b, c),
+                    results );</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1416,20 +1257,20 @@ wrappers:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="k">static</span> <span class="kt">void</span> <span class="nf">error_bad_number</span><span class="p">(</span><span class="n">SCM</span> <span class="n">n</span><span class="p">)</span>
-<span class="p">{</span>
-  <span class="n">STk_error</span><span class="p">(</span><span class="s">"~S is a bad number"</span><span class="p">,</span> <span class="n">n</span><span class="p">);</span>
-<span class="p">}</span>
+<pre class="rouge highlight"><code data-lang="c">static void error_bad_number(SCM n)
+{
+  STk_error("~S is a bad number", n);
+}
 
-<span class="k">static</span> <span class="kt">void</span> <span class="nf">error_at_least_1</span><span class="p">(</span><span class="kt">void</span><span class="p">)</span>
-<span class="p">{</span>
-  <span class="n">STk_error</span><span class="p">(</span><span class="s">"expects at least one argument"</span><span class="p">);</span>
-<span class="p">}</span>
+static void error_at_least_1(void)
+{
+  STk_error("expects at least one argument");
+}
 
-<span class="k">static</span> <span class="kt">void</span> <span class="nf">error_cannot_operate</span><span class="p">(</span><span class="kt">char</span> <span class="o">*</span><span class="n">operation</span><span class="p">,</span> <span class="n">SCM</span> <span class="n">o1</span><span class="p">,</span> <span class="n">SCM</span> <span class="n">o2</span><span class="p">)</span>
-<span class="p">{</span>
-  <span class="n">STk_error</span><span class="p">(</span><span class="s">"cannot perform %s on ~S and ~S"</span><span class="p">,</span> <span class="n">operation</span><span class="p">,</span> <span class="n">o1</span><span class="p">,</span> <span class="n">o2</span><span class="p">);</span>
-<span class="p">}</span></code></pre>
+static void error_cannot_operate(char *operation, SCM o1, SCM o2)
+{
+  STk_error("cannot perform %s on ~S and ~S", operation, o1, o2);
+}</code></pre>
 </div>
 </div>
 </div>
@@ -1520,7 +1361,7 @@ C, it would be like this:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="n">MAKE_INT</span><span class="p">(</span> <span class="mo">000011000</span> <span class="p">)</span>  <span class="c1">// --&gt; 001100001</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">MAKE_INT( 000011000 )  // --&gt; 001100001</code></pre>
 </div>
 </div>
 <div class="ulist">
@@ -1561,19 +1402,19 @@ self-explanatory:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="k">typedef</span> <span class="k">enum</span> <span class="p">{</span>
-  <span class="n">tc_not_boxed</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span>
-  <span class="n">tc_cons</span><span class="p">,</span> <span class="n">tc_integer</span><span class="p">,</span> <span class="n">tc_real</span><span class="p">,</span> <span class="n">tc_bignum</span><span class="p">,</span>  <span class="n">tc_rational</span><span class="p">,</span>                <span class="cm">/* 0 */</span>
-  <span class="n">tc_complex</span><span class="p">,</span> <span class="n">tc_symbol</span><span class="p">,</span> <span class="n">tc_keyword</span><span class="p">,</span> <span class="n">tc_string</span><span class="p">,</span> <span class="n">tc_module</span><span class="p">,</span>              <span class="cm">/* 5 */</span>
-  <span class="n">tc_instance</span><span class="p">,</span> <span class="n">tc_closure</span><span class="p">,</span> <span class="n">tc_subr0</span><span class="p">,</span> <span class="n">tc_subr1</span><span class="p">,</span> <span class="n">tc_subr2</span><span class="p">,</span>                <span class="cm">/* 10 */</span>
-  <span class="n">tc_subr3</span><span class="p">,</span> <span class="n">tc_subr4</span><span class="p">,</span> <span class="n">tc_subr5</span><span class="p">,</span> <span class="n">tc_subr01</span><span class="p">,</span> <span class="n">tc_subr12</span><span class="p">,</span>                   <span class="cm">/* 15 */</span>
-  <span class="n">tc_subr23</span><span class="p">,</span> <span class="n">tc_vsubr</span><span class="p">,</span> <span class="n">tc_apply</span><span class="p">,</span> <span class="n">tc_vector</span><span class="p">,</span> <span class="n">tc_uvector</span><span class="p">,</span>                 <span class="cm">/* 20 */</span>
-  <span class="n">tc_hash_table</span><span class="p">,</span> <span class="n">tc_port</span><span class="p">,</span> <span class="n">tc_frame</span><span class="p">,</span> <span class="n">tc_next_method</span><span class="p">,</span> <span class="n">tc_promise</span><span class="p">,</span>         <span class="cm">/* 25 */</span>
-  <span class="n">tc_regexp</span><span class="p">,</span> <span class="n">tc_process</span><span class="p">,</span> <span class="n">tc_continuation</span><span class="p">,</span> <span class="n">tc_values</span><span class="p">,</span> <span class="n">tc_parameter</span><span class="p">,</span>      <span class="cm">/* 30 */</span>
-  <span class="n">tc_socket</span><span class="p">,</span> <span class="n">tc_struct_type</span><span class="p">,</span> <span class="n">tc_struct</span><span class="p">,</span> <span class="n">tc_thread</span><span class="p">,</span> <span class="n">tc_mutex</span><span class="p">,</span>            <span class="cm">/* 35 */</span>
-  <span class="n">tc_condv</span><span class="p">,</span> <span class="n">tc_box</span><span class="p">,</span> <span class="n">tc_ext_func</span><span class="p">,</span> <span class="n">tc_pointer</span><span class="p">,</span> <span class="n">tc_callback</span><span class="p">,</span>               <span class="cm">/* 40 */</span>
-  <span class="n">tc_last_standard</span> <span class="cm">/* must be last as indicated by its name */</span>
-<span class="p">}</span> <span class="n">type_cell</span><span class="p">;</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">typedef enum {
+  tc_not_boxed=-1,
+  tc_cons, tc_integer, tc_real, tc_bignum,  tc_rational,                /* 0 */
+  tc_complex, tc_symbol, tc_keyword, tc_string, tc_module,              /* 5 */
+  tc_instance, tc_closure, tc_subr0, tc_subr1, tc_subr2,                /* 10 */
+  tc_subr3, tc_subr4, tc_subr5, tc_subr01, tc_subr12,                   /* 15 */
+  tc_subr23, tc_vsubr, tc_apply, tc_vector, tc_uvector,                 /* 20 */
+  tc_hash_table, tc_port, tc_frame, tc_next_method, tc_promise,         /* 25 */
+  tc_regexp, tc_process, tc_continuation, tc_values, tc_parameter,      /* 30 */
+  tc_socket, tc_struct_type, tc_struct, tc_thread, tc_mutex,            /* 35 */
+  tc_condv, tc_box, tc_ext_func, tc_pointer, tc_callback,               /* 40 */
+  tc_last_standard /* must be last as indicated by its name */
+} type_cell;</code></pre>
 </div>
 </div>
 <div class="sect3">
@@ -1611,13 +1452,13 @@ structure:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="k">struct</span> <span class="n">string_obj</span> <span class="p">{</span>
-  <span class="n">stk_header</span> <span class="n">header</span><span class="p">;</span>
-  <span class="kt">int</span> <span class="n">space</span><span class="p">;</span>            <span class="cm">/* allocated size  */</span>
-  <span class="kt">int</span> <span class="n">size</span><span class="p">;</span>             <span class="cm">/* # of bytes used */</span>
-  <span class="kt">int</span> <span class="n">length</span><span class="p">;</span>           <span class="cm">/* "external" length of the string */</span>
-  <span class="kt">char</span> <span class="o">*</span><span class="n">chars</span><span class="p">;</span>
-<span class="p">};</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">struct string_obj {
+  stk_header header;
+  int space;            /* allocated size  */
+  int size;             /* # of bytes used */
+  int length;           /* "external" length of the string */
+  char *chars;
+};</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1625,11 +1466,11 @@ structure:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="cp">#define STRING_SPACE(p)  (((struct string_obj *) (p))-&gt;space)
+<pre class="rouge highlight"><code data-lang="c">#define STRING_SPACE(p)  (((struct string_obj *) (p))-&gt;space)
 #define STRING_SIZE(p)   (((struct string_obj *) (p))-&gt;size)
 #define STRING_LENGTH(p) (((struct string_obj *) (p))-&gt;length)
 #define STRING_CHARS(p)  (((struct string_obj *) (p))-&gt;chars)
-#define STRINGP(p)       (BOXED_TYPE_EQ((p), tc_string))</span></code></pre>
+#define STRINGP(p)       (BOXED_TYPE_EQ((p), tc_string))</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1639,10 +1480,10 @@ used by several files use them, so they’re included with
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="n">EXTERN_PRIMITIVE</span><span class="p">(</span><span class="s">"string=?"</span><span class="p">,</span> <span class="n">streq</span><span class="p">,</span> <span class="n">subr2</span><span class="p">,</span> <span class="p">(</span><span class="n">SCM</span> <span class="n">s1</span><span class="p">,</span> <span class="n">SCM</span> <span class="n">s2</span><span class="p">));</span>
-<span class="n">EXTERN_PRIMITIVE</span><span class="p">(</span><span class="s">"string-ref"</span><span class="p">,</span> <span class="n">string_ref</span><span class="p">,</span> <span class="n">subr2</span><span class="p">,</span> <span class="p">(</span><span class="n">SCM</span> <span class="n">str</span><span class="p">,</span> <span class="n">SCM</span> <span class="n">index</span><span class="p">));</span>
-<span class="n">EXTERN_PRIMITIVE</span><span class="p">(</span><span class="s">"string-set!"</span><span class="p">,</span> <span class="n">string_set</span><span class="p">,</span> <span class="n">subr3</span><span class="p">,</span> <span class="p">(</span><span class="n">SCM</span> <span class="n">str</span><span class="p">,</span> <span class="n">SCM</span> <span class="n">index</span><span class="p">,</span> <span class="n">SCM</span> <span class="n">value</span><span class="p">));</span>
-<span class="n">EXTERN_PRIMITIVE</span><span class="p">(</span><span class="s">"string-downcase!"</span><span class="p">,</span> <span class="n">string_ddowncase</span><span class="p">,</span> <span class="n">vsubr</span><span class="p">,</span> <span class="p">(</span><span class="kt">int</span> <span class="n">argc</span><span class="p">,</span> <span class="n">SCM</span> <span class="o">*</span><span class="n">argv</span><span class="p">));</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">EXTERN_PRIMITIVE("string=?", streq, subr2, (SCM s1, SCM s2));
+EXTERN_PRIMITIVE("string-ref", string_ref, subr2, (SCM str, SCM index));
+EXTERN_PRIMITIVE("string-set!", string_set, subr3, (SCM str, SCM index, SCM value));
+EXTERN_PRIMITIVE("string-downcase!", string_ddowncase, vsubr, (int argc, SCM *argv));</code></pre>
 </div>
 </div>
 </div>
@@ -1704,13 +1545,13 @@ the <code>printstring</code> function in <code>print.c</code>:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="k">static</span> <span class="kt">void</span> <span class="nf">printstring</span><span class="p">(</span><span class="n">SCM</span> <span class="n">s</span><span class="p">,</span> <span class="n">SCM</span> <span class="n">port</span><span class="p">,</span> <span class="kt">int</span> <span class="n">mode</span><span class="p">)</span>
-<span class="p">{</span>
-  <span class="k">if</span> <span class="p">(</span><span class="n">mode</span> <span class="o">==</span> <span class="n">DSP_MODE</span><span class="p">)</span> <span class="p">{</span>
-    <span class="n">STk_putstring</span><span class="p">(</span><span class="n">s</span><span class="p">,</span> <span class="n">port</span><span class="p">);</span>
-  <span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
-    <span class="cm">/* lots of code dealing with character escapes */</span>
-  <span class="p">}</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">static void printstring(SCM s, SCM port, int mode)
+{
+  if (mode == DSP_MODE) {
+    STk_putstring(s, port);
+  } else {
+    /* lots of code dealing with character escapes */
+  }</code></pre>
 </div>
 </div>
 </div>
@@ -1731,22 +1572,22 @@ created.</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="k">struct</span> <span class="n">array_obj</span> <span class="p">{</span>
-  <span class="n">stk_header</span> <span class="n">header</span><span class="p">;</span>
-  <span class="kt">int</span> <span class="n">shared</span><span class="p">;</span>                <span class="cm">/* does this array share data with another? */</span>
-  <span class="kt">int</span> <span class="o">*</span><span class="n">orig_share_count</span><span class="p">;</span>     <span class="cm">/* pointer to original array share counter */</span>
-<span class="cp">#ifndef THREADS_NONE
-</span>  <span class="n">MUT_FIELD</span><span class="p">(</span><span class="n">share_cnt_lock</span><span class="p">);</span> <span class="cm">/* lock for share counter */</span>
-  <span class="n">MUT_FIELD</span><span class="p">(</span><span class="o">*</span><span class="n">share_cnt_lock_addr</span><span class="p">);</span> <span class="cm">/* pointer to mutex - ours or of original array's */</span>
-<span class="cp">#endif
-</span>  <span class="kt">long</span> <span class="n">size</span><span class="p">;</span>                 <span class="cm">/* size of data */</span>
-  <span class="kt">long</span> <span class="n">length</span><span class="p">;</span>               <span class="cm">/* # of elements */</span>
-  <span class="kt">int</span>  <span class="n">rank</span><span class="p">;</span>                 <span class="cm">/* # of dimensons */</span>
-  <span class="kt">long</span> <span class="n">offset</span><span class="p">;</span>               <span class="cm">/* offset from zero, to be added when calculaing index */</span>
-  <span class="kt">long</span> <span class="o">*</span><span class="n">shape</span><span class="p">;</span>               <span class="cm">/* pairs of bounds for each dimenson */</span>
-  <span class="kt">long</span> <span class="o">*</span><span class="n">multipliers</span><span class="p">;</span>         <span class="cm">/* size of each dimension stride */</span>
-  <span class="n">SCM</span>  <span class="o">*</span><span class="n">data_ptr</span><span class="p">;</span>            <span class="cm">/* pointer to data */</span>
-<span class="p">};</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">struct array_obj {
+  stk_header header;
+  int shared;                /* does this array share data with another? */
+  int *orig_share_count;     /* pointer to original array share counter */
+#ifndef THREADS_NONE
+  MUT_FIELD(share_cnt_lock); /* lock for share counter */
+  MUT_FIELD(*share_cnt_lock_addr); /* pointer to mutex - ours or of original array's */
+#endif
+  long size;                 /* size of data */
+  long length;               /* # of elements */
+  int  rank;                 /* # of dimensons */
+  long offset;               /* offset from zero, to be added when calculaing index */
+  long *shape;               /* pairs of bounds for each dimenson */
+  long *multipliers;         /* size of each dimension stride */
+  SCM  *data_ptr;            /* pointer to data */
+};</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1762,7 +1603,7 @@ Scheme elements have <code>SCM</code> types).</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="cp">#define ARRAYP(p)            (BOXED_TYPE_EQ((p), tc_array))
+<pre class="rouge highlight"><code data-lang="c">#define ARRAYP(p)            (BOXED_TYPE_EQ((p), tc_array))
 #define ARRAY_SHARED(p)      (((struct array_obj *) (p))-&gt;shared)
 #define ARRAY_SHARE_COUNT(p) (((struct array_obj *) (p))-&gt;orig_share_count)
 #define ARRAY_LOCK(p)        (*(((struct array_obj *) (p))-&gt;share_cnt_lock_addr))
@@ -1772,7 +1613,7 @@ Scheme elements have <code>SCM</code> types).</p>
 #define ARRAY_OFFSET(p)      (((struct array_obj *) (p))-&gt;offset)
 #define ARRAY_SHAPE(p)       (((struct array_obj *) (p))-&gt;shape)
 #define ARRAY_MULTS(p)       (((struct array_obj *) (p))-&gt;multipliers)
-#define ARRAY_DATA(p)        (((struct array_obj *) (p))-&gt;data_ptr)</span></code></pre>
+#define ARRAY_DATA(p)        (((struct array_obj *) (p))-&gt;data_ptr)</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1781,14 +1622,14 @@ threading enabled!</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="cp">#ifdef THREADS_NONE
+<pre class="rouge highlight"><code data-lang="c">#ifdef THREADS_NONE
 #  define ARRAY_MUTEX(p)
 #  define ARRAY_MUTEX_SIZE 1
 #else
 #  define ARRAY_MUTEX(p) (((struct array_obj *) (p))-&gt;share_cnt_lock)
 #  define ARRAY_MUTEX_SIZE (sizeof(pthread_mutex_t))
 #  define ARRAY_MUTEX_PTR_SIZE (sizeof(pthread_mutex_t*))
-#endif</span></code></pre>
+#endif</code></pre>
 </div>
 </div>
 <div class="ulist">
@@ -1801,24 +1642,24 @@ pointers to functions to print and compare elements:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="k">static</span> <span class="kt">void</span> <span class="nf">print_array</span><span class="p">(</span><span class="n">SCM</span> <span class="n">array</span><span class="p">,</span> <span class="n">SCM</span> <span class="n">port</span><span class="p">,</span> <span class="kt">int</span> <span class="n">mode</span><span class="p">)</span>
-<span class="p">{</span>
-  <span class="cm">/*
+<pre class="rouge highlight"><code data-lang="c">static void print_array(SCM array, SCM port, int mode)
+{
+  /*
     Here goes the code for printing array.
     Use the functions
       - STk_puts(char *str, SCM port)
       - STk_print(SCM obj, SCM port, int mode)
     It may be useful to first create a buffer, use snprintf on it, then
     use STk_puts to print it.
-   */</span>
-<span class="p">}</span></code></pre>
+   */
+}</code></pre>
 </div>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="k">static</span> <span class="n">SCM</span> <span class="nf">test_equal_array</span><span class="p">(</span><span class="n">SCM</span> <span class="n">x</span><span class="p">,</span> <span class="n">SCM</span> <span class="n">y</span><span class="p">)</span>
-<span class="p">{</span>
- <span class="cm">/*
+<pre class="rouge highlight"><code data-lang="c">static SCM test_equal_array(SCM x, SCM y)
+{
+ /*
    Code that retruns STk_true if x and y are to be considered `equal?`,
    and STk_false othereise.
 
@@ -1829,17 +1670,17 @@ pointers to functions to print and compare elements:</p>
          - `SCM` is defined as a pointer to `void`
          - '0' can be interpreted as a pointer, so the compiler thinks it's OK
          - '0' is *not* the same as `STk_void`
-  */</span>
-<span class="p">}</span></code></pre>
+  */
+}</code></pre>
 </div>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="k">static</span> <span class="k">struct</span> <span class="n">extended_type_descr</span> <span class="n">xtype_array</span> <span class="o">=</span> <span class="p">{</span>
-  <span class="p">.</span><span class="n">name</span>  <span class="o">=</span> <span class="s">"array"</span><span class="p">,</span>
-  <span class="p">.</span><span class="n">print</span> <span class="o">=</span> <span class="n">print_array</span><span class="p">,</span>
-  <span class="p">.</span><span class="n">equal</span> <span class="o">=</span> <span class="n">test_equal_array</span>
-<span class="p">};</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">static struct extended_type_descr xtype_array = {
+  .name  = "array",
+  .print = print_array,
+  .equal = test_equal_array
+};</code></pre>
 </div>
 </div>
 <div class="ulist">
@@ -1856,11 +1697,11 @@ initialize an element of the new type:
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="scheme"><span class="p">(</span><span class="nf">%user-type-proc-set!</span> <span class="ss">'array</span> <span class="ss">'describe</span>
-                      <span class="p">(</span><span class="k">lambda</span> <span class="p">(</span><span class="nf">x</span> <span class="nv">port</span><span class="p">)</span>
-                        <span class="p">(</span><span class="nf">format</span> <span class="nv">port</span> <span class="s">"an array of rank ~A and size ~A"</span>
-                                <span class="p">(</span><span class="nf">array-rank</span> <span class="nv">x</span><span class="p">)</span>
-                                <span class="p">(</span><span class="nf">array-size</span> <span class="nv">x</span><span class="p">))))</span></code></pre>
+<pre class="rouge highlight"><code data-lang="scheme">(%user-type-proc-set! 'array 'describe
+                      (lambda (x port)
+                        (format port "an array of rank ~A and size ~A"
+                                (array-rank x)
+                                (array-size x))))</code></pre>
 </div>
 </div>
 <div class="ulist">
@@ -1872,10 +1713,10 @@ initialize an element of the new type:
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="scheme"><span class="p">(</span><span class="nf">define-class</span> <span class="nv">&lt;array&gt;</span> <span class="p">(</span><span class="nf">&lt;top&gt;</span><span class="p">)</span> <span class="p">())</span>
-<span class="p">(</span><span class="nf">export</span> <span class="nv">&lt;array&gt;</span><span class="p">)</span>
+<pre class="rouge highlight"><code data-lang="scheme">(define-class &lt;array&gt; (&lt;top&gt;) ())
+(export &lt;array&gt;)
 
-<span class="p">(</span><span class="nf">%user-type-proc-set!</span> <span class="ss">'array</span> <span class="ss">'class-of</span> <span class="nv">&lt;array&gt;</span><span class="p">)</span></code></pre>
+(%user-type-proc-set! 'array 'class-of &lt;array&gt;)</code></pre>
 </div>
 </div>
 <div class="ulist">
@@ -1888,9 +1729,9 @@ a reader procedure:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="scheme"><span class="p">(</span><span class="nf">define-reader-ctor</span> <span class="ss">'&lt;array&gt;</span>
-  <span class="p">(</span><span class="k">lambda</span> <span class="nv">args</span>
-    <span class="p">(</span><span class="nb">apply</span> <span class="nv">array</span> <span class="p">(</span><span class="nb">apply</span> <span class="nv">shape</span> <span class="p">(</span><span class="nb">car</span> <span class="nv">args</span><span class="p">))</span> <span class="p">(</span><span class="nb">cdr</span> <span class="nv">args</span><span class="p">))))</span></code></pre>
+<pre class="rouge highlight"><code data-lang="scheme">(define-reader-ctor '&lt;array&gt;
+  (lambda args
+    (apply array (apply shape (car args)) (cdr args))))</code></pre>
 </div>
 </div>
 </div>
@@ -1902,14 +1743,14 @@ in section "EXTEND.C":</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="k">struct</span> <span class="n">extended_type_descr</span> <span class="p">{</span>
-  <span class="kt">char</span> <span class="o">*</span><span class="n">name</span><span class="p">;</span>
-  <span class="kt">void</span> <span class="p">(</span><span class="o">*</span><span class="n">print</span><span class="p">)(</span><span class="n">SCM</span> <span class="n">exp</span><span class="p">,</span> <span class="n">SCM</span> <span class="n">port</span><span class="p">,</span> <span class="kt">int</span> <span class="n">mode</span><span class="p">);</span>
-  <span class="n">SCM</span>  <span class="p">(</span><span class="o">*</span><span class="n">equal</span><span class="p">)(</span><span class="n">SCM</span> <span class="n">o1</span><span class="p">,</span> <span class="n">SCM</span> <span class="n">o2</span><span class="p">);</span>
-  <span class="n">SCM</span>  <span class="p">(</span><span class="o">*</span><span class="n">eqv</span><span class="p">)(</span><span class="n">SCM</span> <span class="n">o1</span><span class="p">,</span> <span class="n">SCM</span> <span class="n">o2</span><span class="p">);</span>
-  <span class="n">SCM</span>  <span class="n">class_of</span><span class="p">;</span>
-  <span class="n">SCM</span>  <span class="n">describe_proc</span><span class="p">;</span>
-<span class="p">};</span></code></pre>
+<pre class="rouge highlight"><code data-lang="c">struct extended_type_descr {
+  char *name;
+  void (*print)(SCM exp, SCM port, int mode);
+  SCM  (*equal)(SCM o1, SCM o2);
+  SCM  (*eqv)(SCM o1, SCM o2);
+  SCM  class_of;
+  SCM  describe_proc;
+};</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -1947,56 +1788,136 @@ the value <code>val</code></p>
 </ul>
 </div>
 <div class="paragraph">
-<p>There is also one function in <code>vm.c</code> which is not exported:</p>
+<p>There is also one function in <code>vm.c</code> which is not exported by <code>vm.h</code>, but is available
+as a Scheme primitive:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="scheme"><span class="nv">DEFINE_PRIMITIVE</span><span class="p">(</span><span class="s">"%fresh-continuation?"</span><span class="o">,</span> <span class="nv">fresh_continuationp,</span> <span class="nv">subr1,</span> <span class="p">(</span><span class="nf">SCM</span> <span class="nv">obj</span><span class="p">))</span>
-<span class="err">{</span>
-  <span class="nv">return</span> <span class="nv">MAKE_BOOLEAN</span><span class="p">(</span><span class="nf">CONTP</span><span class="p">(</span><span class="nf">obj</span><span class="p">)</span> <span class="nv">&amp;&amp;</span> <span class="p">(((</span><span class="nf">struct</span> <span class="nv">continuation_obj</span> <span class="nv">*</span><span class="p">)</span> <span class="nv">obj</span><span class="p">)</span><span class="nv">-&gt;fresh</span><span class="p">))</span><span class="c1">;</span>
-<span class="err">}</span></code></pre>
+<pre class="rouge highlight"><code data-lang="scheme">DEFINE_PRIMITIVE("%fresh-continuation?", fresh_continuationp, subr1, (SCM obj))
+{
+  return MAKE_BOOLEAN(CONTP(obj) &amp;&amp; (((struct continuation_obj *) obj)-&gt;fresh));
+}</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>Their behavior is better illustrated by an example in Scheme:</p>
+<p>Their Scheme counterparts, <code>%continuation?</code>, <code>%make-continuation</code>, and
+<code>%restore-continuation</code> are used to implement the Scheme procedure
+<code>call/cc</code> (in <code>lib/callcc.stk</code>). The implementation of <code>call/cc</code> is
+actually complex because it needs to be intertwined with the
+implementation of <code>dynamic-wind</code>, but in the same file there is
+another procedure, <code>%call/cc</code>, which does not do winding, and is
+therefore very simple (and it should be the starting point to
+understand the full-blown <code>call/cc</code>). We reproduce it here with some
+comments.</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="scheme"><span class="nv">stklos&gt;</span> <span class="p">(</span><span class="k">define</span> <span class="nv">c</span> <span class="no">#f</span><span class="p">)</span>  <span class="c1">; to be set later</span>
-<span class="p">(</span><span class="k">let</span> <span class="p">((</span><span class="nf">a</span> <span class="mi">1</span><span class="p">)</span>
-      <span class="p">(</span><span class="nf">b</span> <span class="mi">2</span><span class="p">))</span>
-  <span class="p">(</span><span class="nf">format</span> <span class="no">#t</span> <span class="s">"start~%"</span><span class="p">)</span>
-  <span class="p">(</span><span class="k">set!</span> <span class="nv">c</span> <span class="p">(</span><span class="nf">%make-continuation</span><span class="p">))</span>
-  <span class="p">(</span><span class="k">set!</span> <span class="nv">a</span> <span class="p">(</span><span class="nb">+</span> <span class="mi">1</span> <span class="nv">a</span><span class="p">))</span>
-  <span class="p">(</span><span class="nf">format</span> <span class="no">#t</span> <span class="s">"~a ~a~%"</span> <span class="nv">a</span> <span class="nv">b</span><span class="p">))</span>
+<pre class="rouge highlight"><code data-lang="scheme">(define (%call/cc proc)
+  (let ((k  (%make-continuation)))
+    (if  (%fresh-continuation? k)
 
-<span class="nv">start</span>
-<span class="mi">2</span> <span class="mi">2</span>
+         ;; In the first time we get here, we create a closure (the lambda
+         ;; below) that will take a value v and restore the continuation
+         ;; k with it. So when we call
+         ;; (%call/cc (lambda (kont) ... (kont x) ...)),
+         ;; 'proc' below is the '(lambda (kont) ...)' in our code. And the
+         ;; '(lambda v ...)' below is kont. 'v' is the argument that will be
+         ;; given to kont.
 
-<span class="nv">stklos&gt;</span> <span class="p">(</span><span class="nf">%continuation?</span> <span class="nv">c</span><span class="p">)</span>
-<span class="no">#t</span>
+         (proc (lambda v (%restore-continuation k v)))
 
-<span class="nv">stklos&gt;</span> <span class="nv">c</span>
-<span class="o">#</span><span class="p">[</span><span class="nf">continuation</span> <span class="p">(</span><span class="nf">C=3992</span> <span class="nv">S=1512</span><span class="p">)</span> <span class="nv">c069e000</span><span class="p">]</span>
-
-<span class="nv">stklos&gt;</span> <span class="p">(</span><span class="nf">%fresh-continuation?</span> <span class="nv">c</span><span class="p">)</span>
-<span class="no">#t</span>
-
-<span class="nv">stklos&gt;</span> <span class="p">(</span><span class="nf">%restore-continuation</span> <span class="nv">c</span> <span class="nv">c</span><span class="p">)</span>
-<span class="mi">3</span> <span class="mi">2</span>
-
-<span class="nv">stklos&gt;</span> <span class="p">(</span><span class="nf">%fresh-continuation?</span> <span class="nv">c</span><span class="p">)</span>
-<span class="no">#f</span>
-
-<span class="nv">stklos&gt;</span> <span class="p">(</span><span class="nf">%restore-continuation</span> <span class="nv">c</span> <span class="nv">c</span><span class="p">)</span>
-<span class="mi">4</span> <span class="mi">2</span>
-
-<span class="nv">stklos&gt;</span> <span class="p">(</span><span class="nf">%restore-continuation</span> <span class="nv">c</span> <span class="nv">c</span><span class="p">)</span>
-<span class="mi">5</span> <span class="mi">2</span>
-
-<span class="nv">stklos&gt;</span> <span class="p">(</span><span class="nf">%restore-continuation</span> <span class="nv">c</span> <span class="nv">c</span><span class="p">)</span>
-<span class="mi">6</span> <span class="mi">2</span></code></pre>
+         ;; Next time and everytime again, we just return values applied to k,
+         ;; because in this case, k will *not* be a continuation, but a list
+         ;; with the values passed (this is because the lambda above accepts
+         ;; 'v' as the arg list, and this list is passed to %restore-continuation
+         ;; as the value to be returned).
+         (apply values k))))</code></pre>
 </div>
+</div>
+<div class="paragraph">
+<p>The <code>%call/cc</code> procedure is used in the same way the Scheme <code>call/cc</code>
+is used:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">stklos&gt; (define c #f)
+(let ((a 1)
+      (b 2))
+  (format #t "start~%")
+  (set! b (%call/cc (lambda (k)
+                      (set! c k)
+                      -1)))
+  (set! a (+ 1 a))
+  (format #t "~a ~a ~a~%" a b c))
+
+start
+2 -1 #[closure 7fbcd9a122c0]
+
+stklos&gt; (c 15)
+3 15 #[closure 7fbcd9a122c0]
+
+stklos&gt; (c 'x)
+4 x #[closure 7fbcd9a122c0]</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The behavior of the fundamental continuation procedures is better
+illustrated by an example in Scheme, which mimics the example of
+<code>%call/cc</code> given above, <strong>ecxept</strong> that it does not have the return
+value of <code>%call/cc</code>, so it does not set the value of <code>b</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">stklos&gt; (define c #f)  ; to be set later
+(let ((a 1)
+      (b 2))
+  (format #t "start~%")
+  (set! c (%make-continuation))
+  (set! a (+ 1 a))
+  (format #t "~a ~a ~a~%" a b c))
+
+start
+2 2
+
+stklos&gt; (%continuation? c)
+#t
+
+stklos&gt; c
+#[continuation (C=3992 S=1512) c069e000]     ;; addresses: C stack, Scheme stack,
+                                             ;; continuation object
+
+stklos&gt; (%fresh-continuation? c)
+#t
+
+stklos&gt; (%restore-continuation c c)          ;; since this is the continuation of
+                                             ;; "(set! c ...)", we put "c" as value,
+                                             ;; so we can use the continuation again
+3 2 #[continuation (C=3992 S=1512) c069e000]
+
+stklos&gt; (%fresh-continuation? c)
+#f
+
+stklos&gt; (%restore-continuation c c)
+4 2 #[continuation (C=3992 S=1512) c069e000]
+
+stklos&gt; (%restore-continuation c c)
+5 2 #[continuation (C=3992 S=1512) c069e000]
+
+stklos&gt; (%restore-continuation c c)
+6 2 #[continuation (C=3992 S=1512) c069e000]</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Interestingly, the captured continuation is a <strong>primitive</strong> procedure!</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">stklos&gt; (describe (%make-continuation))
+#[continuation (C=1416 S=1312) 8c61b000] is a primitive procedure.</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The details of how continuations are implemented is in the file <code>vm.adoc</code>.</p>
 </div>
 </div>
 </div>
@@ -2045,6 +1966,106 @@ special forms and inlinable primitives.</p>
 in the <code>STKLOS-COMPILER</code> module. The procedure <code>emit</code> conses one more
 instruction on the code (which will later be reversed, of course)</p>
 </div>
+<div class="sect3">
+<h4 id="_standard_and_new_special_forms">9.1.1. Standard and new special forms</h4>
+<div class="paragraph">
+<p>The set of special forms in STklos is extendable, and the whole
+mechanism is illustrated in this section with an example.</p>
+</div>
+<div class="paragraph">
+<p>The special form <code>if</code> is a macro. It is defined in <code>lib/runtime-macros.stk</code> as</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">(define-macro (if . args)            `(#%if ,@args))</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The <code>#%if</code> to which it expands into is an <strong>internal compiler call</strong>
+(named <code>icall</code> in STklos). It looks like a Scheme symbol, but symbols
+which start with a sharp sign (<code>#</code>) are read and written enclosed
+with pipe signs (<code>|</code>).</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">stklos&gt; (define #%if 10)
+**** Error:
+compiler-error: define: bad variable name #%if</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>However, <code>icall</code> objects are self-evaluating, just like keywords:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">stklos&gt; #%if
+#%if</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>This makes it possible to redefine the symbols that usually are names of
+special forms, like <code>if</code>, <code>cond</code>, <code>quote</code> etc.</p>
+</div>
+<div class="paragraph">
+<p>When the compiler looks at the form <code>(#%if bool something)</code>,
+it will recognize that the <code>car</code> of the form is an <code>icall</code> object,
+and automatically call a procedure that compiles it.</p>
+</div>
+<div class="paragraph">
+<p>Each <code>icall</code> object has</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>a name (a Scheme symbol)</p>
+</li>
+<li>
+<p>a "function" (actually the Scheme procedure that compiles this form, just
+like the others in <code>compiler.stk</code>). The function field is initialized to <code>#f</code>.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>If the function field of an <code>icall</code> object is <code>#f</code>, then the function called to
+compile it is <code>compile-%%NAME</code>, where <code>NAME</code> is the name of the <code>icall</code>
+object (and the function is stored in the function field to speed up  further calls to
+this icall).</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">(%icall? #%if)         =&gt; #t
+(%icall-name #%if)     =&gt; if
+(%icall-function #%if) =&gt; #f</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Since the function attached to <code>#%if</code> is <code>#f</code>, then <code>compile-%%if</code> (which is
+defined inside the <code>STKLOS-COMPILER</code> module) is called.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">(if bool something)
+  ~~&gt; (#%if bool something)
+    ~~&gt; (compile-%%if '((#%if bool something) #f #f)  ;; if env and tail are both #f</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>A complete example is given below</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">(define bool #t)                     ;; use a variable to avoid compile time optims.
+(%icall-function #%if)      =&gt; #f    ;; if we don't have used "if" before
+(if bool 1 2)               =&gt; 1     ;; first use of "if"
+(%icall-function #%if)      =&gt; #[closure compile-%%if]</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>As we see, the first call to the <code>if</code> macro (which expands in a <code>#%if</code> use)
+initializes the function field of the icall. Hence, later uses of this icall
+will find the internal function of the compiler to call more quickly.</p>
+</div>
+</div>
 </div>
 <div class="sect2">
 <h3 id="_peephole_optimizer">9.2. Peephole optimizer</h3>
@@ -2055,9 +2076,9 @@ patterns in the generated code into more efficient ones. For example:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="scheme">             <span class="c1">;; [SMALL-INT, PUSH] =&gt; INT-PUSH</span>
-             <span class="p">((</span><span class="k">and</span> <span class="p">(</span><span class="nb">eq?</span> <span class="nv">i1</span> <span class="ss">'SMALL-INT</span><span class="p">)</span> <span class="p">(</span><span class="nb">eq?</span> <span class="nv">i2</span> <span class="ss">'PUSH</span><span class="p">))</span>
-              <span class="p">(</span><span class="nf">replace-2-instr</span> <span class="nv">code</span> <span class="p">(</span><span class="nb">list</span> <span class="ss">'INT-PUSH</span> <span class="p">(</span><span class="nf">this-arg1</span> <span class="nv">code</span><span class="p">))))</span></code></pre>
+<pre class="rouge highlight"><code data-lang="scheme">             ;; [SMALL-INT, PUSH] =&gt; INT-PUSH
+             ((and (eq? i1 'SMALL-INT) (eq? i2 'PUSH))
+              (replace-2-instr code (list 'INT-PUSH (this-arg1 code))))</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -2070,9 +2091,9 @@ integer onto the stack).</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="scheme">             <span class="c1">;; [RETURN; RETURN] =&gt; [RETURN]</span>
-             <span class="p">((</span><span class="k">and</span> <span class="p">(</span><span class="nb">eq?</span> <span class="nv">i1</span> <span class="ss">'RETURN</span><span class="p">)</span> <span class="p">(</span><span class="nb">eq?</span> <span class="nv">i2</span> <span class="ss">'RETURN</span><span class="p">))</span>
-              <span class="p">(</span><span class="nf">replace-2-instr</span> <span class="nv">code</span> <span class="p">(</span><span class="nb">list</span> <span class="ss">'RETURN</span><span class="p">)))</span></code></pre>
+<pre class="rouge highlight"><code data-lang="scheme">             ;; [RETURN; RETURN] =&gt; [RETURN]
+             ((and (eq? i1 'RETURN) (eq? i2 'RETURN))
+              (replace-2-instr code (list 'RETURN)))</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -2086,10 +2107,10 @@ the code would have a label between the two `RETURN`s.</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="scheme">             <span class="c1">;; [GOTO x], ... ,x: GOTO y =&gt; GOTO y</span>
-             <span class="c1">;; [GOTO x], ... ,x: RETURN =&gt; RETURN</span>
-             <span class="p">((</span><span class="nb">eq?</span> <span class="nv">i1</span> <span class="ss">'GOTO</span><span class="p">)</span>
-              <span class="p">(</span><span class="k">set!</span> <span class="nv">code</span> <span class="p">(</span><span class="nf">optimize-goto</span> <span class="nv">code</span><span class="p">)))</span></code></pre>
+<pre class="rouge highlight"><code data-lang="scheme">             ;; [GOTO x], ... ,x: GOTO y =&gt; GOTO y
+             ;; [GOTO x], ... ,x: RETURN =&gt; RETURN
+             ((eq? i1 'GOTO)
+              (set! code (optimize-goto code)))</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -2097,25 +2118,428 @@ the code would have a label between the two `RETURN`s.</p>
 will perform the transformations indicated in the comments.</p>
 </div>
 <div class="paragraph">
-<p>The input code is represented as a list. Some relevant definitions are
-in the beginning of the file:</p>
+<p>The input code is represented as a list of the form</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="scheme"><span class="p">(</span><span class="nf">label?</span> <span class="nv">code</span><span class="p">)</span>      <span class="c1">; is thecurrent instruction a label?</span>
-<span class="p">(</span><span class="nf">this-instr</span> <span class="nv">code</span><span class="p">)</span>  <span class="c1">; the current instruction (reference to a position in the list)</span>
-<span class="p">(</span><span class="nf">next-instr</span> <span class="nv">code</span><span class="p">)</span>  <span class="c1">; the next instruction (cdr of the current one)</span>
-<span class="p">(</span><span class="nf">this-arg1</span> <span class="nv">code</span><span class="p">)</span>   <span class="c1">; argument 1 of current instruction</span>
-<span class="p">(</span><span class="nf">this-arg2</span> <span class="nv">code</span><span class="p">)</span>   <span class="c1">; argument 2 of current instruction</span>
-<span class="p">(</span><span class="nf">next-arg1</span> <span class="nv">code</span><span class="p">)</span>   <span class="c1">; argument 1 of next instruction</span>
-<span class="p">(</span><span class="nf">next-arg2</span> <span class="nv">code</span><span class="p">)</span>   <span class="c1">; argument 2 of next instruction</span></code></pre>
+<pre class="rouge highlight"><code data-lang="scheme">( (instruction1 op1 op2)    ;; one instruction with two operands
+  (instruction2 op1)        ;; one instruction with one operand
+  (instruction3)            ;; one instruction with no operands
+  ...
+  (instruction10 op1 op2)
+  10                        ;; this is a label!
+  (instruction11)
+  ... )</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Some relevant definitions are in the beginning of the file:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">(label? code)      ; is the current instruction a label?
+(this-instr code)  ; the current instruction (reference to a position in the list)
+(next-instr code)  ; the next instruction (cdr of the current one)
+(this-arg1 code)   ; argument 1 of current instruction
+(this-arg2 code)   ; argument 2 of current instruction
+(next-arg1 code)   ; argument 1 of next instruction
+(next-arg2 code)   ; argument 2 of next instruction</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>There are only procedures for dealing with the current and the next
+instruction because the peephole optimizer currently only substitutes
+sequences of two instructions. It is an interesting exercise to try to
+implement three-instruction peephole operation. As a suggestion, the
+reader can try the following:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>Implement <code>third-instr</code>. Be careful to not try to take the <code>cdr</code> of
+an empty list&#8230;&#8203;</p>
+</li>
+<li>
+<p>Include one more optimization clause in the optimizer that performs the
+substitution
+<code>[IN-CDR; IN-CDR; IN-CDR] &#8658; IN-CDDDR</code></p>
+</li>
+<li>
+<p>And of course, implement <code>IN-CDDDR</code>:</p>
+<div class="ulist">
+<ul>
+<li>
+<p>Change <code>lib/assembler.stk</code></p>
+</li>
+<li>
+<p>Change <code>src/vm-instr.h</code></p>
+</li>
+<li>
+<p>Add one more case to the VM state machine (use the case for <code>IN_CDR</code>
+as a starting point).</p>
+</li>
+</ul>
+</div>
+</li>
+<li>
+<p>Finally, write some benchmark to verify if the new optimization is worth
+the trouble (and the use of a new opcode).</p>
+</li>
+</ul>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_source_rewriter">9.3. Source rewriter</h3>
+<div class="paragraph">
+<p>The file <code>lib/comprewrite.stk</code> contains rules for code rewriting.</p>
+</div>
+<div class="paragraph">
+<p>All the rewriting rules are stored in an compiler internal hash table, whose
+keys are symbols The value stored for key <code>SYMBOL</code> is a procedure that
+transforms the form <code>(SYMBOL &#8230;&#8203;)</code> into something else. For example, it will
+transform <code>(IF 1 2 3)</code> into <code>2</code>.  The procedure takes as parameters:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>An expression (whose first element is the symbol that was used as key in
+the hash table);</p>
+</li>
+<li>
+<p>The length of the expression;</p>
+</li>
+<li>
+<p>The environment.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>The procedure should, of course, return the optimized expression. This procedure
+can be obtained by the function <code>compiler:find-rewriter</code>, as seen below:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">(define rewrite-car (compiler:find-rewriter 'car))
+(rewrite-car '(car '(1 2)) 2 (interaction-environment)) =&gt; '1
+
+(define rewrite-not (compiler:find-rewriter 'not))
+(rewrite-not '(not #t) 1 (interaction-environment))</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>If the expression doesn&#8217;t seems correct, or cannot be simplified, nothing is
+done (since the rewriter is not where syntax or semantic errors are detected):</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">(rewrite-car '(car '(1 2)) 2 (interaction-environment)) =&gt; '1
+(rewrite-car '(car 1 2 3)  4 (interaction-environment)) =&gt; '(car 1 2 3)
+(rewrite-car '(car a-list) 1 (interaction-environment)) =&gt; '(car a-list)</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The function <code>compiler:add-rewriter!</code> adds a new rewriting rule to the
+compiler. For instance, we can add a rule that transforms the calls to
+the <code>eof-object</code> standard primitive to the STklos constant <code>#eof</code> (this
+rewriter is already defined in the compiler)</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">(compiler:add-rewriter!            ;; 'EOF-OBJECT' rewriter
+ 'eof-object
+ (lambda (expr len env)
+   (if (= len 1)
+       #eof
+       expr)))
+
+(define eof-rewriter (compiler:find-rewriter 'eof-object))
+(eof-rewriter '(eof-object)   1 (interaction-environment)) =&gt; #efo
+(eof-rewriter '(eof-object 1) 2 (interaction-environment)) =&gt; (eof-object 1)</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The parameter object <code>compiler:source-rewrite</code> can be used to control source
+rewriting.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">stklos&gt; (compiler:source-rewrite #f)
+stklos&gt; (disassemble-expr '(car '(1 2)))
+
+000:  CONSTANT             0      ;; that is the list '(1 2)
+002:  IN-CAR
+stklos&gt; (compiler:source-rewrite #t)
+stklos&gt; (disassemble-expr '(car '(1 2)))
+
+000:  IM-ONE</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Rewriting rules can be defined without modifying the compiler thanks to the following functions</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>(compiler:const-expr? e)</code> which returns <code>#t</code> if the expression <code>e</code> is constant</p>
+</li>
+<li>
+<p><code>(compiler:const-value e)</code> which returns the value of the constant expression <code>e</code></p>
+</li>
+<li>
+<p><code>(compiler:rewrite-expression e env)</code> which returns a simplified version of
+expression <code>e</code> in the environment <code>e</code>.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>We are now able to write a rewriting rule for <code>not</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">(compiler:add-rewriter!            ;; 'NOT' rewriter
+ 'not
+ (lambda (expr len env)
+   (if (= len 2)
+       (let ((val (compiler:rewrite-expression (cadr expr) env)))
+         (if (compiler:const-expr? val)
+             (not (compiler:const-value val))
+             expr))
+       expr)))
+
+(compiler:rewrite-expression '(not 42)            (interaction-environment))
+           =&gt; #f
+(compiler:rewrite-expression '(not (not 42))      (interaction-environment))
+           =&gt; #t
+(compiler:rewrite-expression '(if (not 42) 10 12) (interaction-environment))
+           =&gt; 12</code></pre>
 </div>
 </div>
 </div>
 </div>
 </div>
 <div class="sect1">
-<h2 id="_garbage_collection">10. Garbage collection</h2>
+<h2 id="_syntax">10. Syntax</h2>
+<div class="sectionbody">
+<div class="sect2">
+<h3 id="_fundamental_non_hygienic_macros">10.1. Fundamental, non-hygienic macros</h3>
+<div class="paragraph">
+<p>STklos has, fundamentally, a single type of macro, which can be created with
+<code>define-macro</code>, and has lexical scope.</p>
+</div>
+<div class="paragraph">
+<p><code>src/syntax.c</code> is where the structure <code>syntax_obj</code> is defined, having the fields:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>name</code> &#8201;&#8212;&#8201;the name given to the macro when it was created)</p>
+</li>
+<li>
+<p><code>expander_src</code>&#8201;&#8212;&#8201;the source code of the expander</p>
+</li>
+<li>
+<p><code>expander</code>&#8201;&#8212;&#8201;the compiled expander</p>
+</li>
+<li>
+<p><code>module</code>&#8201;&#8212;&#8201;the module in which the macro was created</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p><code>lib/compiler.stk</code> is where the <code>define-macro</code> syntax is compiled.
+The argument list obeys the same rules as arguments for procedures,
+because the procedures <code>define&#8594;lambda</code> and <code>extended-lambda&#8594;lambda</code>
+are actually used. Basically, the compiler will just check the
+argument list and call <code>%make-syntax</code>, which is defined in
+<code>src/syntax.c</code>.</p>
+</div>
+<div class="paragraph">
+<p>But the compiler also deals with the lexical scope discipline of macros:
+there is a section <code>SYNTAX</code> in the compiler where two procedures are
+defined:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>(find-syntax-in-env symb env)</code> will look into the environment
+<code>env</code>, trying to find the symbol <code>symb</code>.</p>
+</li>
+<li>
+<p><code>(%macro-expand form env)</code> will expand the macros in <code>form</code>, using
+the given environment.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p>Reading the procedure <code>compile</code> certainly helps understand how STklos macros are expanded.
+The first part of it is:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">(define (compile expr env epair tail?)
+  (let ((e (if (compiler:source-rewrite) (rewrite-expression expr env) expr)))
+    (cond
+     ;; ---- We have a pair
+     ((pair? e)
+      (let ((first (car e)))
+         (cond
+         ((find-syntax-in-env first env)
+          ;; ---- Macro call
+          (compile (%macro-expand e env) env epair tail?))
+
+         ((find-symbol-in-env first env)
+          ;; --- Symbol is in environment =&gt; function call
+          (compile-call e env tail?))
+
+         (else
+           ;; ... (rest of the compile procedure)</code></pre>
+</div>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_hygienic_macros_syntax_rules">10.2. Hygienic macros (<code>syntax-rules</code>)</h3>
+<div class="paragraph">
+<p>STklos supports <code>syntax-rules</code> as per R7RS. A <code>syntax-rules</code> definition will be
+translated into a <code>define-macro</code>.</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>define-syntax</code> with <code>syntax-rules</code> is in <code>runtime-macros.stk</code>, and
+will just expand the syntax definitin into a <code>define-macro</code> whcih
+uses <code>find-clause</code></p>
+</li>
+<li>
+<p>The code for matching is in the file <code>lib/mbe.stk</code> (the name is a
+reference to the first work on hygienic macros by Eugene Kohlbecker
+in 1986&#8201;&#8212;&#8201;the title of the work was "Macros by Example", a
+reference to the template-based idea). The original code by E.
+Kohlbecker was the starting point for the STklos implementation.
+The <code>find-clause</code> procedure is here:</p>
+</li>
+</ul>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">(define-syntax f
+  (syntax-rules ()
+    ((f a b)   (+ a b))
+    ((f a b c) (* b c))))
+
+(find-clause 'f '(2 3) '() '( ((f a b)   (+ a b)) ((f a b c) (* b c))))
+  =&gt; (+ 2 3)
+
+(find-clause 'f '(1 2 3) '() '( ((f a b)   (+ a b)) ((f a b c) (* b c))))
+  =&gt; (* 2 3)</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The changes are:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>all the functions reside in the module <code>MBE</code>, the only binding which is
+visible from outside is <code>define-styntax</code> (and the fake <code>let-syntax</code> and
+<code>letrec-syntax</code>).</p>
+</li>
+<li>
+<p>some functions were added to the <code>MBE</code> module, and some functions were split</p>
+</li>
+<li>
+<p>The macro <code>define-syntax</code> itself is expanded to a function call which
+parses all the clauses rather than to a cond which tests all the
+clauses. This conducts to code which is smaller than the original
+solution (particularly for syntaxes with a lot of clauses).</p>
+</li>
+<li>
+<p>Symbols which starts with <code>%%</code> never appear in the macro expansion
+(i.e. they are replaced by a gensymed symbol). The example below
+illustrates the problem. Suppose we have defined</p>
+</li>
+</ul>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">        (define-syntax swap!
+           (syntax-rules ()
+             ((swap! x y)
+              (my-let ((tmp x)) (set! x y) (set! y tmp)))))</code></pre>
+</div>
+</div>
+<div class="literalblock">
+<div class="content">
+<pre>the expansion of `(swap! a b)` would be:</pre>
+</div>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">        `(my-let ((tmp a)) (set! a b) (set! b tmp))`</code></pre>
+</div>
+</div>
+<div class="literalblock">
+<div class="content">
+<pre>which is not hygienic. In this case, two symbols were introduced MY-LET
+and TMP (with a "let" expansion would be correct, since LET is treated
+specially by MBE. Here MY-LET must be kept as is whereas TMP must be
+replaced by a gensymed symbol. Changing TMP by %%TMP in the previous
+definition yields the following expansion:</pre>
+</div>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">        (my-let ((|G156| a)) (set! a b) (set! b |G156|))</code></pre>
+</div>
+</div>
+<div class="literalblock">
+<div class="content">
+<pre>which is correct.</pre>
+</div>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>Tail patterns are handled as in SRFI-46 (and R7RS). For example:</p>
+</li>
+</ul>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">        (define-syntax last-two
+           (syntax-rules ()
+             ((last-two skip ... x y) '(x y))))
+
+        (last-two 1 2 3 4)  ===&gt;  (3 4)</code></pre>
+</div>
+</div>
+<div class="literalblock">
+<div class="content">
+<pre>Tail patterns support was done by Vitaly Magerya</pre>
+</div>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>An optional alternative symbol for ellipsis can be specified as per R7RS. For example:</p>
+</li>
+</ul>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="scheme">        (define-syntax last-two
+           (syntax-rules *** ()
+             ;; we can swap ... and x here, because ... now is just
+             ;; an identifier:
+             ((last-two skip *** x ...) '(... x))))
+
+        (last-two 1 2 3 4)  ===&gt;  (4 3)</code></pre>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="sect1">
+<h2 id="_garbage_collection">11. Garbage collection</h2>
 <div class="sectionbody">
 <div class="paragraph">
 <p>STklos uses the Boehm-Demers-Weiser garbage collector. The wrapper for
@@ -2123,17 +2547,19 @@ the GC is located in the header file <code>src/stklos.h</code>:</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="rouge highlight"><code data-lang="c"><span class="cp">#define STk_must_malloc(size)           GC_MALLOC(size)
+<pre class="rouge highlight"><code data-lang="c">#define STk_must_malloc(size)           GC_MALLOC(size)
 #define STk_must_malloc_atomic(size)    GC_MALLOC_ATOMIC(size)
 #define STk_must_realloc(ptr, size)     GC_REALLOC((ptr), (size))
 #define STk_free(ptr)                   GC_FREE(ptr)
-#define STk_register_finalizer(ptr, f)  GC_REGISTER_FINALIZER( \
-                                            (void *) (ptr),             \
-                                            (GC_finalization_proc)(f),  \
+#define STk_register_finalizer(ptr, f)  GC_REGISTER_FINALIZER(
+                                            (void *) (ptr),
+                                            (GC_finalization_proc)(f),
                                             0, 0, 0)
 #define STk_gc()                        GC_gcollect()
-</span>
-<span class="kt">void</span> <span class="nf">STk_gc_init</span><span class="p">(</span><span class="kt">void</span><span class="p">);</span></code></pre>
+
+void STk_gc_init(void);
+
+SCM STk_C_make_list(int n, SCM init);</code></pre>
 </div>
 </div>
 <div class="ulist">
@@ -2151,14 +2577,98 @@ for strings, numbers etc.</p>
 <p><code>STk_register_finalizer</code> will register a finalizer function <code>f</code>, which
 will be called when the object at <code>ptr</code> is collected.</p>
 </li>
+<li>
+<p><code>STk_C_alloc_list</code> will allocate a list of length <code>len</code>, initialized
+with <code>val</code>. This is done in a single call to the garbage collector, so
+it&#8217;s much faster than consing each cell individually. It should be
+used when creating or copying lists. See for example the function
+<code>simple_list_copy</code>, <code>list_copy</code> and <code>STk_append2</code>, and also the
+primitive <code>list</code> in <code>list.c and the function `map</code>, used by the
+primitive <code>map</code> in <code>proc.c</code>.</p>
+</li>
 </ul>
 </div>
 </div>
 </div>
+<div class="sect1">
+<h2 id="_c_variables_for_conditional_compilation">12. C variables for conditional compilation</h2>
+<div class="sectionbody">
+<div class="paragraph">
+<p>These are simple to understand, but we ist them here anyway.</p>
 </div>
-<div id="footer">
-<div id="footer-text">
-Last updated 2023-02-19 16:12:02 +0100
+<div class="sect2">
+<h3 id="_detecting_libffi_libgmp_dynamic_loading">12.1. Detecting libffi, libgmp, dynamic loading</h3>
+<div class="ulist">
+<ul>
+<li>
+<p><code>libffi</code>: the <code>configure</code> script will set the <code>HAS_FFI</code> variable when libffi is available. In
+<code>ffi.c</code>, for example, the code that actually uses <code>libffi</code> is guarded by an <code>ifdef</code></p>
+</li>
+</ul>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="c">#ifdef HAVE_FFI
+    /* use libffi here */
+#else /* HAVE_FFI */
+static void error_no_ffi(void)
+{
+  STk_error("current system does not support FFI");
+}
+...
+DEFINE_PRIMITIVE("make-callback", make_callback, subr3, (SCM p1, SCM p2, SCM p3))
+{ error_no_ffi(); return STk_void;}
+...
+#endif</code></pre>
+</div>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p><code>libgmp</code>: In <code>number.c</code>, STklos includes &#8220;gmp.h&#8221;. This header file
+may be provided either by <code>mini-gmp</code> or by the full GMP. WHen the
+<code>mini-gmp</code> is used, the variable <code><em>MINI_GMP_H</em></code> is defined, so
+for example this is tone in <code>number.c</code>:</p>
+</li>
+</ul>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="c">#ifdef __MINI_GMP_H__
+    /* BEGIN code for compiling WITH MINI GMP (*no* rationals!) */
+    ...
+#else
+    /* BEGIN code for compiling WITH FULL GMP (*with* rationals!) */
+    ...
+#endif /* __MINI_GMP_H__ */</code></pre>
+</div>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>In <code>dynload.c</code>, the variable <code>HAVE_DLOPEN</code> is used to guard the full contents of the file.</p>
+</li>
+</ul>
+</div>
+</div>
+<div class="sect2">
+<h3 id="_statistics_gathering">12.2. Statistics gathering</h3>
+<div class="paragraph">
+<p>In <code>vm.c</code>, code that does statistics gathering is guarded by <code>STAT_VM</code>. For example,</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="rouge highlight"><code data-lang="c">#ifdef STAT_VM
+static int couple_instr[NB_VM_INSTR][NB_VM_INSTR];
+static int cpt_inst[NB_VM_INSTR];
+static double time_inst[NB_VM_INSTR];
+static int collect_stats = 0;
+static void tick(STk_instr b, STk_instr *previous_op, clock_t *previous_time);
+#endif</code></pre>
+</div>
+</div>
+</div>
+</div>
 </div>
 </div>
 </body>

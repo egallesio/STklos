@@ -1,7 +1,7 @@
 ;;;;
 ;;;; srfi-0.stk                                 -- SRFI-0 aka cond-expand
 ;;;;
-;;;; Copyright © 1999-2023 Erick Gallesio <eg@stklos.net>
+;;;; Copyright © 1999-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -26,7 +26,6 @@
 (define-module SRFI-0
   (import SCHEME)
   (export srfi0-register-feature!
-          srfi-0-feature-implementation-file
           require-feature
           cond-expand
           %srfi-0-expand ;; FIXME: try to avoid this exportation
@@ -42,7 +41,7 @@
     ,(string->symbol
       (string-append "id-" (%push-id)))
     ,@(if (positive? (key-get *%system-state-plist* :debug 0)) '(debug) '())
-    almost-r7rs                         ; hope it will be r7rs someday
+    r7rs
     ;; exact-closed
     exact-complex                       ; exact complexes are OK
     ieee-float                          ; floats are IEEE
@@ -56,28 +55,13 @@
     ;; 'i386, x86-64, ppc, sparc, ...
     ;; 'ilp32, lp64, ilp64
     ,(if (%big-endian?) 'big-endian 'little-endian)
-    ,@%srfi-feature-list
+    ,@(map car %srfi-feature-list)
     ))
 
 ;; ----------------------------------------------------------------------
 (define (srfi0-register-feature! feature)
   (set! *all-features* (cons feature *all-features*)))
 
-;; ----------------------------------------------------------------------
-(define (srfi-0-feature-implementation-file x)
-  (let Loop ((l *all-features*))
-    (if (null? l)
-        (error "feature ~S is not supported" x)
-        (let ((current (car l)))
-          (if (pair? current)
-              ;; Clause is (FEATURE . file) or (FEATURE file1 file2 ...)
-              (if (eq? (car current) x)
-                  (let ((val (cdr current)))
-                    (if (pair? val) val (list val)))
-                  (Loop (cdr l)))
-              (if (eq? current x)
-                  #f
-                  (Loop (cdr l))))))))
 
 #|
 <doc EXT require-feature
@@ -96,7 +80,7 @@
  * (require-feature 'lists)      ;; Since this feature name is an alias for SRFI-1
  * @end lisp
  *
- * See also <<_srfis>> for more information.
+ * See also <<doc_srfis>> for more information.
 doc>
 |#
 (define (require-feature feat)
@@ -105,52 +89,17 @@ doc>
                 ((string? feat) (string->symbol feat))
                 ((integer? feat) (symbol-append 'srfi- feat))
                 (else (error "bad feature" feat))))
-         (files (srfi-0-feature-implementation-file name)))
-    (when files
-      (for-each (lambda (x)
-                  ;; NOTE   Do not use the "require" function here, but the macro!!
-                  ;; KLUDGE Since we accept tat srfi-N loads eventually srfi/N, we
-                  ;; need to provide "srfi/N" when require-feature loads a file.
-                  ;; For instance,
-                  ;;   (begin
-                  ;;      (import (srfi 25))
-                  ;;      (require-feature 25))
-                  ;; Here, import will load 25.so (which provides "srfi/25")
-                  ;; and require-feature will require "srfi-25" which will try to
-                  ;; reload "25.so" since "srfi-25" was not provided. Problem:
-                  ;; .so files cannot be loaded more than once.
-                  ;;
-                  (if (regexp-match "srfi-[0-9]+" x)
-                      (let ((str (format "srfi/~a" (substring x 5 (string-length x)))))
-                        (unless (provided? str)
-                          ;; Never loaded srfi/N or srfi-N
-                          (require x)
-                          (provide str)))
-                      ;; simple require
-                      (require x)))
-                files))))
+         (info  (assoc name %srfi-feature-list)))
+    (if info
+        ;; A SRFI exists for this feature. Import it
+        (%import-library (list 'srfi (cdr info)))
+        (error "feature ~S is not supported" feat))))
 
-;; ----------------------------------------------------------------------
-(define (%load-implementation files)
-  (for-each* (lambda (x)
-               ;; Use require macro here and not the function
-               (require x))
-             files))
-
-(define (%find-feature x)
-  (let Loop ((l *all-features*))
-    (if (null? l)
-        #f                          ;; not found
-        (let ((current (car l)))
-          (if (pair? current)
-              ;; Clause is (FEATURE . file) or (FEATURE file1 file2 ...)
-              (if (eq? (car current) x)
-                  (cdr current)
-                  (Loop (cdr l)))
-              ;; Clause is FEATURE
-              (or (eq? current x)
-                  (Loop (cdr l))))))))
-
+(define (%library-exists? libname)
+  (let ((name (%normalize-library-name libname)))
+    (with-handler (lambda (_) #f)
+                  (require (symbol->string name))
+                  #t)))
 
 ;; ----------------------------------------------------------------------
 (define (%srfi-0-expand  clauses)
@@ -201,7 +150,7 @@ doc>
                        (not (null? (cddr test))))
                    (error 'cond-expand "invalid 'library' clause")
                    (let ((name (cadr test)))
-                     (if (find-module name #f)
+                     (if (%library-exists? name)
                          `(begin ,@(cdar clauses))
                          `(cond-expand ,@(cdr clauses))))))
 
@@ -210,25 +159,29 @@ doc>
 
          (else
           ;; Clause is (FEATURE ...)
-          (let* ((name  (caar clauses))
-                 (data  (%find-feature name))
-                 (sname (format "~a" name)))
+          (let* ((name (caar clauses))
+                 (data (assoc name %srfi-feature-list)))
             (if data
+                ;; FEATURE is a SRFI name, import it
                 (begin
-                  (unless (or (boolean? data)  (provided? sname))
-                    (%load-implementation data)
-                    (when (pair? data)
-                      ;; We have loaded multiple files with a unique name
-                      ;; => provide 'sname' to avoid multiple loading.
-                      (provide sname)))
+                  (%import-library `(srfi ,name))
                   `(begin ,@(cdar clauses)))
-                `(cond-expand ,@(cdr clauses))))))))))
+                ;; See if name is a present in (features).
+                (if (memq name (features))
+                    `(begin ,@(cdar clauses))                ;; Yes: execute code
+                    `(cond-expand ,@(cdr clauses)))))))))))  ;; No: try next clause
 
 ;; ----------------------------------------------------------------------
 ;;      cond-expand ...
 ;; ----------------------------------------------------------------------
 (define-macro (cond-expand . clauses)
   (%srfi-0-expand clauses))
+
+;; ;; Make the A-list of SRFIs accessible from C
+(%set-srfi-list! %srfi-feature-list)
+
+;; Add the SRFIs implemented in a parent SRFI
+(%special-requires %srfis-in-srfi)
 
 ) ;; End of module SRFI-0
 

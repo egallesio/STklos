@@ -18,7 +18,7 @@
 This manual is for libffi, a portable foreign function interface
 library.
 
-Copyright @copyright{} 2008--2019, 2021, 2022 Anthony Green and Red Hat, Inc.
+Copyright @copyright{} 2008--2026 Anthony Green and Red Hat, Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
@@ -118,6 +118,7 @@ values passed between the two languages.
 * Simple Example::              A simple example.
 * Types::                       libffi type descriptions.
 * Multiple ABIs::               Different passing styles on one platform.
+* Reusable Call Plans::         Building a call plan once and reusing it.
 * The Closure API::             Writing a generic function.
 * Closure Example::             A closure example.
 * Thread Safety::               Thread safety.
@@ -213,6 +214,11 @@ to ensure this.  If @var{cif} declares that the function returns
 @code{void} (using @code{ffi_type_void}), then @var{rvalue} is
 ignored.
 
+@var{rvalue} may also be @code{NULL}, in which case the call is
+performed and the return value is discarded.  This works for any
+return type, including structures returned in memory; @code{libffi}
+supplies internal scratch space for the callee when needed.
+
 In most situations, @code{libffi} will handle promotion according to
 the ABI.  However, for historical reasons, there is a special case
 with return values that must be handled by your code.  In particular,
@@ -226,7 +232,9 @@ full @code{ffi_arg} into the return value.
 @var{avalues} is a vector of @code{void *} pointers that point to the
 memory locations holding the argument values for a call.  If @var{cif}
 declares that the function has no arguments (i.e., @var{nargs} was 0),
-then @var{avalues} is ignored.
+then @var{avalues} is ignored.  @code{ffi_call} does not modify the
+vector or the argument values it points to, so both may be reused for
+subsequent calls.
 
 Note that while the return value must be register-sized, arguments
 should exactly match their declared type.  For example, if an argument
@@ -236,6 +244,29 @@ object declared as @code{short}; but if the return type is
 a larger type -- usually @code{ffi_arg}.
 @end defun
 
+@findex ffi_get_version
+@defun {const char *} ffi_get_version (void)
+Returns the library version as a string.  This string is also
+available at build time as the macro @code{FFI_VERSION_STRING}.
+@end defun
+
+@findex ffi_get_version_number
+@defun {unsigned long} ffi_get_version_number (void)
+Returns the library version as an unsigned long value where
+version ``x.y.z'' is represented as the number x*10000+y*100+z.
+This number is also available at build time as the macro
+@code{FFI_VERSION_NUMBER}.
+@end defun
+
+@findex ffi_get_default_abi
+@defun {unsigned int} ffi_get_default_abi (void)
+Return the value of @code{FFI_DEFAULT_ABI}.
+@end defun
+
+@findex ffi_get_closure_size
+@defun {size_t} ffi_get_closure_size (void)
+Return @code{sizeof(ffi_closure)}.
+@end defun
 
 @node Simple Example
 @section Simple Example
@@ -263,14 +294,14 @@ int main()
 		       &ffi_type_sint, args) == FFI_OK)
     @{
       s = "Hello World!";
-      ffi_call(&cif, puts, &rc, values);
+      ffi_call(&cif, (void(*)())puts, &rc, values);
       /* rc now holds the result of the call to puts */
 
       /* values holds a pointer to the function's arg, so to
          call puts() again all we need to do is change the
          value of s */
       s = "This is cool!";
-      ffi_call(&cif, puts, &rc, values);
+      ffi_call(&cif, (void(*)())puts, &rc, values);
     @}
 
   return 0;
@@ -289,6 +320,7 @@ int main()
 * Type Example::                Structure type example.
 * Complex::                     Complex types.
 * Complex Type Example::        Complex type example.
+* Vector Types::                Vector (SIMD) types.
 @end menu
 
 @node Primitive Types
@@ -534,6 +566,12 @@ Note that arrays cannot be passed or returned by value in C --
 structure types created like this should only be used to refer to
 members of real @code{FFI_TYPE_STRUCT} objects.
 
+Some ABIs classify array fields differently from structurally identical
+structure fields.  Because @code{ffi_type} has no separate array tag, this
+emulation cannot express that distinction.  On those targets, passing or
+returning an enclosing structure containing an emulated array by value is
+not supported.
+
 However, a phony array type like this will not cause any errors from
 @code{libffi} if you use it as an argument or return type.  This may
 be confusing.
@@ -544,9 +582,15 @@ A union can also be emulated using @code{FFI_TYPE_STRUCT}.  In this
 case, however, you must make sure that the size and alignment match
 the real requirements of the union.
 
-One simple way to do this is to ensue that each element type is laid
-out.  Then, give the new structure type a single element; the size of
-the largest element; and the largest alignment seen as well.
+One simple way to do this is to ensure that each element type is laid
+out.  Then, give the new structure type a single element, the one with
+the largest size; the largest alignment seen; and the size of the
+largest element, rounded up to a multiple of that alignment, as a C
+compiler does for a union.  A size that is not a multiple of the
+alignment (for example a union of a @code{double} and a
+@code{char[9]}, which has size 16 and not 9) describes an object
+smaller than the real union, and @code{libffi} would then read or
+write fewer bytes than the function being called expects.
 
 This example uses the @code{ffi_prep_cif} trick to ensure that each
 element type is laid out.
@@ -557,8 +601,9 @@ ffi_type union_type;
 ffi_type **union_elements;
 
 int i;
-ffi_type element_types[2];
+ffi_type *element_types[2];
 
+element_types[0] = NULL;
 element_types[1] = NULL;
 
 union_type.size = union_type.alignment = 0;
@@ -572,14 +617,25 @@ for (i = 0; union_elements[i]; ++i)
       @{
         if (union_elements[i]->size > union_type.size)
           @{
-            union_type.size = union_elements[i];
-            size = union_elements[i]->size;
+            element_types[0] = union_elements[i];
+            union_type.size = union_elements[i]->size;
           @}
         if (union_elements[i]->alignment > union_type.alignment)
           union_type.alignment = union_elements[i]->alignment;
       @}
   @}
+
+/* Round the size up to a multiple of the alignment.  */
+if (union_type.alignment > 0)
+  union_type.size = (union_type.size + union_type.alignment - 1)
+                    / union_type.alignment * union_type.alignment;
 @end example
+
+Note that on some targets the calling convention depends on the kinds
+of all the members of a union, not just on its size and alignment.  A
+union emulated this way is passed and returned as a structure holding
+only its largest member, which may differ from how the C compiler
+passes the real union.
 
 @subsubsection Enumerations
 
@@ -627,7 +683,7 @@ Here is the corresponding code to describe this struct to
 
       tm_type.size = tm_type.alignment = 0;
       tm_type.type = FFI_TYPE_STRUCT;
-      tm_type.elements = &tm_type_elements;
+      tm_type.elements = tm_type_elements;
 
       for (i = 0; i < 9; i++)
           tm_type_elements[i] = &ffi_type_sint;
@@ -771,6 +827,93 @@ FFI_COMPLEX_TYPEDEF(uchar, unsigned char, ffi_type_uint8);
 The new type descriptors can then be used like one of the built-in
 type descriptors in the previous example.
 
+@node Vector Types
+@subsection Vector Types
+
+@code{libffi} can marshal vector (SIMD) types --- the values produced
+by GCC's @code{__attribute__((vector_size (N)))} and Clang's
+@code{ext_vector_type} --- on the platforms listed in the support table
+below.  A vector is described just like a structure, except that every
+element pointer refers to the @emph{same} fundamental scalar type and the
+number of elements is the number of vector lanes.
+
+@tindex ffi_type
+@deftp {Data type} ffi_type
+@table @code
+@item size_t size
+This must be set to @code{0}.  @code{libffi} computes the storage size
+(see below) from the element type and lane count.
+
+@item unsigned short alignment
+This must be set to @code{0}.  @code{libffi} computes the alignment.
+
+@item unsigned short type
+For a vector type, this must be set to @code{FFI_TYPE_VECTOR}.
+
+@item ffi_type **elements
+This is a @samp{NULL}-terminated array of pointers to @code{ffi_type}
+objects.  Every entry must point to the same scalar element type, and the
+number of entries is the vector's lane count @math{N} (@math{N >= 1}).  The
+element type must be one of @code{ffi_type_float}, @code{ffi_type_double},
+or a fixed-width integer (@code{ffi_type_uint8} through
+@code{ffi_type_sint64}); @code{long double} and aggregate element types are
+not permitted.
+@end table
+@end deftp
+
+@subsubheading Computed layout
+
+Because the caller leaves @code{size} and @code{alignment} at @code{0},
+@code{libffi} derives them so that applications need not encode
+compiler- or platform-specific rules:
+
+@itemize @bullet
+@item
+@code{size} is @math{lane\_size \times N} rounded @emph{up} to the next
+power of two.  This matches Clang's @code{ext_vector_type} storage --- for
+example a three-lane @code{float} vector occupies 16 bytes and a three-lane
+@code{double} vector occupies 32 bytes.  GCC's @code{vector_size} already
+requires power-of-two byte totals, so the rule is identical there.
+
+@item
+@code{alignment} is @code{min(size, 16)}.
+@end itemize
+
+If the element list is heterogeneous, empty, or uses a disallowed element
+type, @code{ffi_prep_cif} returns @code{FFI_BAD_TYPEDEF}.
+
+@subsubheading psABI framing
+
+At the call boundary the platform's processor-specific ABI (AAPCS64 on
+AArch64, the System V x86-64 psABI on x86-64) decides how a vector is
+passed and returned, independently of which compiler produced it.  The
+historical divergence between GCC's @code{vector_size} and Clang's
+@code{ext_vector_type} concerns only in-memory @emph{layout} (notably the
+padding of odd-lane vectors such as @code{float3}); the power-of-two size
+rule above pins that layout down, so a value marshalled by @code{libffi}
+matches what a natively compiled caller or callee expects.
+
+@subsubheading Per-port support
+
+@multitable @columnfractions .28 .72
+@headitem Port @tab Vector support
+@item AArch64 (AAPCS64)
+@tab 8- and 16-byte vectors in a single V/Q register; homogeneous vector
+aggregates (structs of up to four identical 8- or 16-byte vectors) in
+consecutive V/Q registers.  A bare vector larger than 16 bytes (for
+example a 32-byte @code{double4}) has no short-vector register class and is
+passed and returned in memory, exactly as AAPCS64 and current compilers do.
+@item x86-64 (System V psABI)
+@tab 8- and 16-byte vectors in an SSE register (@code{%xmm0} for returns).
+A bare vector larger than 16 bytes needs @code{%ymm}/@code{%zmm} register
+handling that this port does not yet implement, so @code{ffi_prep_cif}
+returns @code{FFI_BAD_TYPEDEF} for it.
+@item Other ports
+@tab Not supported: @code{ffi_prep_cif} returns @code{FFI_BAD_TYPEDEF} for
+any signature that mentions a vector type, including one nested inside a
+struct.
+@end multitable
+
 @node Multiple ABIs
 @section Multiple ABIs
 
@@ -782,6 +925,55 @@ functions.
 necessarily platform-specific.
 
 @c FIXME: document the platforms
+
+@node Reusable Call Plans
+@section Reusable Call Plans
+
+When the same signature is called many times -- as language bindings
+typically do -- you can build a @dfn{call plan} once and reuse it, so
+that each call avoids the work @code{ffi_call} would otherwise repeat
+on every invocation.  A plan is an opaque, caller-owned object built
+from a prepared @code{ffi_cif}.
+
+@findex ffi_call_plan_alloc
+@defun {ffi_call_plan *} ffi_call_plan_alloc (ffi_cif *@var{cif})
+Builds and returns a reusable plan for the signature described by
+@var{cif}, which must already have been prepared with
+@code{ffi_prep_cif}.  The plan does not copy @var{cif}; @var{cif} must
+remain valid for as long as the plan is used.
+
+Returns @code{NULL} only when memory cannot be allocated.  A signature
+for which no accelerated path exists is still valid: the returned plan
+simply falls back to @code{ffi_call} when it is invoked.
+@end defun
+
+@findex ffi_call_plan_invoke
+@defun void ffi_call_plan_invoke (ffi_call_plan *@var{plan}, void *@var{fn}, void *@var{rvalue}, void **@var{avalues})
+Calls @var{fn} using @var{plan}.  The @var{fn}, @var{rvalue}, and
+@var{avalues} arguments have exactly the same meaning as for
+@code{ffi_call} (@pxref{The Basics}), including the rule that integral
+return values narrower than a register are widened to @code{ffi_arg}.
+
+A plan is immutable once built, so a single plan may be invoked
+concurrently from multiple threads without additional locking.
+@end defun
+
+@findex ffi_call_plan_free
+@defun void ffi_call_plan_free (ffi_call_plan *@var{plan})
+Releases a plan returned by @code{ffi_call_plan_alloc}.  Passing
+@code{NULL} is harmless.  The @code{ffi_cif} the plan was built from is
+not affected.
+@end defun
+
+@findex ffi_call_plan_size
+@defun size_t ffi_call_plan_size (ffi_call_plan *@var{plan})
+Returns the total number of bytes @code{libffi} allocated for @var{plan},
+including any internal argument-placement data it owns.  Returns zero when
+@var{plan} is @code{NULL}.  The result does not include the
+@code{ffi_cif}, which the caller owns.  This is intended for embedders that
+account for the memory held by long-lived plans and would otherwise have to
+guess at the size of an opaque type.
+@end defun
 
 @node The Closure API
 @section The Closure API
@@ -817,6 +1009,13 @@ corresponding executable address.
 @defun void ffi_closure_free (void *@var{writable})
 Free memory allocated using @code{ffi_closure_alloc}.  The argument is
 the writable address that was returned.
+
+It is not safe to free a closure while it may still be invoked, including
+from within the closure's own callback (that is, you must not free a closure
+from the function it dispatches to while that call is in progress).  Doing so
+frees the executable trampoline that is still in use.  The caller is
+responsible for ensuring no thread is, or can begin, calling the closure
+before it is freed.
 @end defun
 
 Once you have allocated the memory for a closure, you must construct a

@@ -1,7 +1,7 @@
 /*
  * v m . c                              -- The STklos Virtual Machine
  *
- * Copyright © 2000-2024 Erick Gallesio <eg@stklos.net>
+ * Copyright © 2000-2026 Erick Gallesio <eg@stklos.net>
  *
  *
  * This program is free software; you can redistribute it and/or modify
@@ -29,25 +29,55 @@
 #include "vm-instr.h"
 #include "struct.h"
 
+
 // #define DEBUG_VM
 /* #define STAT_VM  */
 
+/* STATISTICS GATHERING:
+   =====================
+
+   * couple_instr[a][b] will count the number of times instructions
+     [a,b] show up consecutively in bytecode.
+
+   * cpt_inst[a] will count the number of occurrences of instrution a
+     individually.
+
+   * time_inst[a] will count the time spent on instruction a.
+
+   The function tick() will be called after each VM iteration in order
+   to update the statistics (see the definitions for the NEXT macro
+   below, and also the end of the switch/case).  */
 #ifdef STAT_VM
-#  define DEBUG_VM
 static int couple_instr[NB_VM_INSTR][NB_VM_INSTR];
 static int cpt_inst[NB_VM_INSTR];
+static double time_inst[NB_VM_INSTR];
+static int collect_stats = 0;
+static void tick(STk_instr b, STk_instr *previous_op, clock_t *previous_time);
 #endif
 
 #ifdef DEBUG_VM
 static int debug_level = 0;     /* 0 is quiet, 1, 2, ... are more verbose */
 #endif
 
+/*  We compile conditionally: if __GNUC__ is defined and we're not
+    debugging the VM, we use computed GOTOs, otherwise a standard
+    switch statement.
 
+    Also, for the computed GOTO code, we define "NEXT" (which will be
+    executed *after* each instruction) to also do some accounting if
+    STAT_VM is defined. */
 #if defined(__GNUC__) && !defined(DEBUG_VM)
    /* Use computed gotos to have better performance */
 #  define USE_COMPUTED_GOTO
 #  define CASE(x)       lab_##x:
-#  define NEXT          goto *jump_table[fetch_next()]
+#  if defined(STAT_VM)
+#    define NEXT          { if (collect_stats)                           \
+                              tick(byteop, &previous_op, &previous_time); \
+                            byteop = fetch_next();                       \
+                            goto *jump_table[byteop]; }
+#  else
+#    define NEXT          goto *jump_table[fetch_next()];
+#endif
 #else
    /* Standard C compiler. Use the classic switch statement */
 #  define CASE(x)       case x:
@@ -55,6 +85,8 @@ static int debug_level = 0;     /* 0 is quiet, 1, 2, ... are more verbose */
                                             the do{...}while(0) guards. */
 #endif
 
+/* NEXT0: the instruction left zero results
+   NEXT1: the instruction left a result.     */
 #define NEXT0           do{vm->val = STk_void; vm->valc = 0; NEXT;}while(0)
 #define NEXT1           do{vm->valc = 1; NEXT;}while(0)
 
@@ -66,24 +98,9 @@ static int debug_level = 0;     /* 0 is quiet, 1, 2, ... are more verbose */
 #endif
 
 
-#define MY_SETJMP(jb)           (jb.blocked = get_signal_mask(), setjmp(jb.j))
-#define MY_LONGJMP(jb, val)     (longjmp((jb).j, val))
 
 #define FX(v)                   (STk_fixval(v))
 
-static inline sigset_t get_signal_mask(void)
-{
-  sigset_t new, old;
-
-  sigemptyset(&new);
-  sigprocmask(SIG_BLOCK, &new, &old);
-  return old;
-}
-
-static inline void set_signal_mask(sigset_t mask)
-{
-  sigprocmask(SIG_SETMASK, &mask, NULL);
-}
 
 /*===========================================================================*\
  *
@@ -208,21 +225,25 @@ vm_thread_t *STk_allocate_vm(int stack_size)
   if (!vm->stack) {
     fprintf(stderr, "cannot allocate a stack with a size of %d cells\n", stack_size);
     fflush(stderr);
-    STk_exit(MAKE_INT(1));
+    STk_exit(MAKE_INT(EXIT_FAILURE));
   }
 
   /* Initialize the VM registers */
-  vm->sp             = vm->stack + vm->stack_len;
-  vm->fp             = vm->sp;
-  vm->val            = STk_void;
-  vm->current_module = STk_current_module();
-  vm->env            = vm->current_module;
-  vm->handlers       = NULL;
-  vm->top_jmp_buf    = NULL;
-  vm->start_stack    = 0;               /* MUST be initialized later */
-  vm->scheme_thread  = STk_false;
-  vm->dynwind_stack  = LIST1(STk_false);
+  vm->sp              = vm->stack + vm->stack_len;
+  vm->fp              = vm->sp;
+  vm->val             = STk_void;
+  vm->current_module  = STk_current_module();
+  vm->env             = vm->current_module;
+  vm->allocations     = 0;
+  vm->bytes_allocated = 0;
+  vm->handlers        = NULL;
+  vm->top_jmp_buf     = NULL;
+  vm->start_stack     = 0;               /* MUST be initialized later */
+  vm->scheme_thread   = STk_false;
+  vm->dynwind_stack   = LIST1(STk_false);
 
+  for (int i = 0; i < CELL_POOL_SZ; i++)
+    vm->cell_pool[i] = NULL;
   return vm;
 }
 
@@ -272,7 +293,7 @@ vm_thread_t *STk_allocate_vm(int stack_size)
   vm->constants          = (SCM *)  VM_STATE_CST(p);            \
   vm->env                = (SCM)    VM_STATE_ENV(p);            \
   vm->fp                 = (SCM *)  VM_STATE_FP(p);             \
-  vm->top_jmp_buf        = (jbuf *) VM_STATE_JUMP_BUF(p);       \
+  vm->top_jmp_buf        = (JBUF *) VM_STATE_JUMP_BUF(p);       \
   vm->sp                += VM_STATE_SIZE;                       \
 }while(0)
 
@@ -442,10 +463,21 @@ void STk_print_vm_registers(char *msg, STk_instr *code)
  */
 static inline SCM listify_top(int n, vm_thread_t *vm)
 {
-  SCM *p, res = STk_nil;
+  /* Using STk_C_make_list here makes this faster when the list of
+     variable arguments is long, and has no impact when it's
+     short. */
+  SCM *p, res = STk_C_make_list(n, STk_nil);
+  SCM ptr = res;
 
-  for (p = vm->sp, vm->sp+=n; p < vm->sp; p++)
-    res = STk_cons(*p, res);
+  /* Popping means we *increase* vm->sp by n.
+     We start with the pointer p on vm->sp+n-1, and go down until
+     it reaches vm->sp.
+   */
+  for (p = vm->sp+n-1 ;  p >= vm->sp ;  p--, ptr = CDR(ptr) )
+    CAR(ptr) = *p;
+
+  vm->sp+=n;
+
   return res;
 }
 
@@ -645,9 +677,10 @@ DEFINE_PRIMITIVE("%execute", execute, subr23, (SCM code, SCM consts, SCM envt))
 
   if (!envt) envt = vm->current_module;
 
-  if (!VECTORP(code))   STk_error("bad code vector ~S", code);
-  if (!VECTORP(consts)) STk_error("bad constant list ~S", consts);
-  if (!MODULEP(envt))   STk_error("bad module for evaluation ~S", envt);
+  if (!VECTORP(code))                  STk_error("bad code vector ~S", code);
+  if (!VECTORP(consts))                STk_error("bad constant list ~S", consts);
+  if (!MODULEP(envt) && !FRAMEP(envt)) STk_error("bad evaluation environment ~S",
+                                                 envt);
 
   /* convert code to a vector of instructions */
   len = VECTOR_SIZE(code);
@@ -730,11 +763,17 @@ DEFINE_PRIMITIVE("%call-for-values", call_for_values, subr1, (SCM prod))
     case 0: return STk_nil;
     case 1: return LIST1(vm->val);
     default:  {
-                SCM  res = STk_nil;
                 if (len <= MAX_VALS) {
-                  for (int i = len-1; i >= 1; i--)
-                    res = STk_cons(vm->vals[i], res);
-                  return STk_cons(vm->val, res);
+                  /* vm->val goes into CAR(res), and
+                     vm->vals go into the other list positions: */
+                  SCM res = STk_C_make_list(len, STk_nil);
+                  SCM ptr = CDR(res);
+                  CAR(res) = vm->val;
+                  for (int i = 1; i <= len-1; i++) {
+                    CAR(ptr) = vm->vals[i];
+                    ptr = CDR(ptr);
+                  }
+                  return res;
                 } else {
                   return STk_vector2list(vm->vals[0]);
                 }
@@ -871,30 +910,115 @@ DEFINE_PRIMITIVE("%vm-backtrace", vm_bt, subr0, (void))
 
 
 
-#ifdef DEBUG_VM
-#  ifdef STAT_VM
-#    define DEFINE_NAME_TABLE
-#    include "vm-instr.h"
+#ifdef STAT_VM
+/* When DEFINE_NAME_TABLE is defined, the code for defining a table
+ * with the names of instructions in vm-instr.h is compiled, and then
+ *  name_table[i] will be a string with the name of instruction 'i'.
+ */
+#  define DEFINE_NAME_TABLE
+#  include "vm-instr.h"
 
-static void dump_couple_instr(void)
+static void dump_couple_instr_csv(FILE *dump)
 {
   int i, j;
-  FILE *dump;
 
-  dump = fopen("/tmp/dump.out", "w");
-  fprintf(dump, "[\n");
+  fprintf(dump, "instruction, count, time, time/count");
+  for (i = NOP; i < NB_VM_INSTR; i++)
+      fprintf(dump, ", %s", name_table[i]);
+  fprintf(dump, "\n");
 
   for (i = NOP; i < NB_VM_INSTR; i++) {
-    fprintf(dump, "((%s %d) ", name_table[i], cpt_inst[i]);
-    for (j = NOP; j < NB_VM_INSTR; j++)
-      fprintf(dump, "(%s %4d) ", name_table[j], couple_instr[i][j]);
-    fprintf(dump, ")\n");
+      if (cpt_inst[i]>0) {
+          fprintf(dump, "%s, %d, %20f, %.20f", name_table[i], cpt_inst[i],
+                  time_inst[i],
+                  cpt_inst[i]>0.0
+                  ? time_inst[i]/((double)cpt_inst[i])
+                  : 0.0);
+          for (j = NOP; j < NB_VM_INSTR; j++)
+              fprintf(dump, ", %4d", couple_instr[i][j]);
+          fprintf(dump, "\n");
+      }
   }
-  fprintf(dump, "\n]\n");
+}
+
+static void dump_couple_instr_scm(FILE *dump)
+{
+  int i, j;
+
+  fprintf(dump,
+          ";; STklos VM statistics. It can be read in Scheme, and it represents\n"
+          ";; one single object: an alist with the names of instructions, and\n"
+          ";; each CDR is a list containing:\n"
+          ";;\n"
+          ";; * count (the number of times this instruction was executed)\n"
+          ";; * time (the total time the program spent on this instruction)\n"
+          ";; * avg time (the average number of time spent on each execution of\n"
+          ";;   this instruction)\n"
+          ";; * an alist containing, for each OTHER instruction, the number of\n"
+          ";;   times they appeared  together in the code.\n"
+          ";;\n"
+          ";; ( (INS1 count1 time1 avgtime1 ( (INS1 . count1) (INS2 . count2) ... (INSn  .countn))) \n"
+          ";;   (INS2 count2 time2 avgtime2 ( (INS1 . count1) (INS2 . count2) ... (INSn  .countn))) \n"
+          ";;   ...\n"
+          ";;   (INSn countn timen avgtimen ( (INS1 . count1) (INS2 . count2) ... (INSn  .countn))) ) \n"
+          ";; \n"
+          ";; BEGIN data\n");
+
+  fprintf(dump, "(");
+  for (i = NOP; i < NB_VM_INSTR; i++) {
+      if (cpt_inst[i]>0) {
+          fprintf(dump, "(%s %d %20f %.20f \n (", name_table[i], cpt_inst[i], time_inst[i],
+                  cpt_inst[i]>0.0
+                  ? time_inst[i]/((double)cpt_inst[i])
+                  : 0.0);
+          for (j = NOP; j < NB_VM_INSTR; j++)
+              fprintf(dump, "(%s . %4d) ", name_table[j], couple_instr[i][j]);
+          fprintf(dump, "))\n");
+      }
+  }
+  fprintf(dump, ")\n");
+  fprintf(dump, ";; END of data\n");
+}
+
+static SCM vm_collect_stats(SCM value) // for parameter %vm-collect-stats setter
+{
+  collect_stats = (value != STk_false);
+  return MAKE_BOOLEAN(collect_stats);
+}
+
+DEFINE_PRIMITIVE("%vm-reset-stats", vm_reset_stat, subr0, ())
+{
+  for (int i = NOP; i < NB_VM_INSTR; i++) {
+    cpt_inst[i] = 0;
+    time_inst[i] = 0.0;
+    for (int j = NOP; j < NB_VM_INSTR; j++)
+      couple_instr[i][j] = 0;
+  }
+  /* No need to zero previous_op and previous_time... */
+  return STk_void;
+}
+
+DEFINE_PRIMITIVE("%vm-dump-stats", vm_dump_stat, subr12, (SCM fname, SCM format))
+{
+  if (!STRINGP(fname))               STk_error("bad string ~S", fname);
+  if (format && (!KEYWORDP(format))) STk_error("bad keyword ~S", format);
+
+  /* open dump file */
+  FILE *dump = fopen(STRING_CHARS(fname), "w");
+  if (!dump) STk_error("cannot open file ~S for writing", fname);
+
+  /* Produce the dump */
+  if (format && STk_eq(STk_makekey("csv"), format) == STk_true)
+    dump_couple_instr_csv(dump);
+  else
+    dump_couple_instr_scm(dump);
+
+  /* Close dump file */
+  fclose(dump);
+
+  return STk_void;
 }
 # endif
-#endif
-
 
 #ifdef STK_DEBUG
 static void patch_environment(vm_thread_t *vm);
@@ -995,10 +1119,24 @@ MUT_DECL(global_code_lock);  /* Lock to permit code patching */
   }                                             \
 }while(0)
 
+/* The function tick() will collect statistics when STAT_VM is defined. */
+#if defined(STAT_VM)
+static void tick(STk_instr b, STk_instr *previous_op, clock_t *previous_time) {
+  static clock_t current_time;
+  current_time = clock();
+  couple_instr[*previous_op][b]++;
+  cpt_inst[b]++;
+  *previous_op = b;
+
+  if (*previous_time > 0)
+      time_inst[b] += ((double)(current_time - *previous_time)) / CLOCKS_PER_SEC;
+  *previous_time = clock();
+}
+#endif
 
 static void run_vm(vm_thread_t *vm)
 {
-  jbuf jb;
+  JBUF jb;
   int16_t tailp;
   int nargs=0;
   volatile int offset,
@@ -1009,32 +1147,49 @@ static void run_vm(vm_thread_t *vm)
   // NOTE:
   //    ① the "volatile" is not really needed
   //    ② declaring the save_cur_proc in each switch branch which need it is the
-  //       worst solution. 
+  //       worst solution.
   volatile
 #endif
   SCM save_cur_proc=STk_nil; /* cur. proc when calling inlined primitives */
 
+/* If DEFINE_JUMP_TABLE is defined and we include vm-instr, then the static
+   array *jump_table[] will be defined with the labels for the goto
+   instructions. */
 #if defined(USE_COMPUTED_GOTO)
 #  define DEFINE_JUMP_TABLE
 #  include "vm-instr.h"
+#  ifdef STAT_VM
+      volatile STk_instr byteop = NOP;
+#  endif
 #else
-   int16_t byteop;
+  STk_instr byteop = NOP;
 #endif
+
 #if defined(DEBUG_VM)
 #    define DEFINE_NAME_TABLE
 #    include "vm-instr.h"
   static STk_instr *code_base = NULL;
 #endif
+
 #if defined(STAT_VM)
-  static int16_t previous_op = NOP;
+  STk_instr previous_op = NOP;
+  time_t    previous_time = 0;
 #endif
+
 
 #if defined(USE_COMPUTED_GOTO)
   NEXT;
 #else
   for ( ; ; ) {
   VM_LOOP_TOP:     /* Execution loop */
-    byteop = fetch_next();
+
+    /* Update the statistics after each loop: */
+#   if defined(STAT_VM)
+      if (collect_stats) tick(byteop, &previous_op, &previous_time);
+#   endif
+
+   byteop = fetch_next();
+
 #  ifdef DEBUG_VM
     if (debug_level > 1)
       fprintf(stderr, "%08x [%03d]: %20s  sp=%-6d fp=%-6d env=%p\n",
@@ -1043,11 +1198,6 @@ static void run_vm(vm_thread_t *vm)
               name_table[(int)byteop],
               vm->sp - vm->stack,
               vm->fp - vm->stack, vm->env);
-#    ifdef STAT_VM
-    couple_instr[previous_op][byteop]++;
-    cpt_inst[byteop]++;
-    previous_op = byteop;
-#    endif
 #  endif
     switch (byteop) {
 #endif /*  USE_COMPUTED_GOTO */
@@ -1083,7 +1233,7 @@ CASE(CONSTANT_PUSH) { push(fetch_const());           NEXT; }
 CASE(PUSH_GLOBAL_REF)
 CASE(GLOBAL_REF) {
   SCM ref = NULL;
-  int16_t orig_opcode;
+  STk_instr orig_opcode;
   SCM orig_operand;
 
   LOCK_AND_RESTART;
@@ -1107,7 +1257,8 @@ CASE(GLOBAL_REF) {
 }
 
 CASE(PUSH_UGLOBAL_REF)
-  push(vm->val);        /* Fall through */
+  push(vm->val);
+  /* Fall through */
 CASE(UGLOBAL_REF) {     /* Never produced by compiler */
   /* Because of optimization, we may get re-dispatched to here. */
   RELEASE_POSSIBLE_LOCK;
@@ -1151,7 +1302,7 @@ CASE(UGLOBAL_REF_PUSH) { /* Never produced by compiler */
 CASE(PUSH_GREF_INVOKE)
 CASE(GREF_INVOKE) {
   SCM ref = NULL;
-  int16_t orig_opcode;
+  STk_instr orig_opcode;
   SCM orig_operand;
 
   LOCK_AND_RESTART;
@@ -1178,7 +1329,8 @@ CASE(GREF_INVOKE) {
 }
 
 CASE(PUSH_UGREF_INVOKE)
-  push(vm->val);        /* Fall through */
+  push(vm->val);
+  /* Fall through */
 CASE(UGREF_INVOKE) { /* Never produced by compiler */
 
   /* Because of optimization, we may get re-dispatched to here. */
@@ -1194,7 +1346,7 @@ CASE(UGREF_INVOKE) { /* Never produced by compiler */
 CASE(PUSH_GREF_TAIL_INV)
 CASE(GREF_TAIL_INVOKE) {
   SCM ref = NULL;
-  int16_t orig_opcode;
+  STk_instr orig_opcode;
   SCM orig_operand;
 
   LOCK_AND_RESTART;
@@ -1222,7 +1374,8 @@ CASE(GREF_TAIL_INVOKE) {
 }
 
 CASE(PUSH_UGREF_TAIL_INV)
-  push(vm->val);        /* Fall through */
+  push(vm->val);
+  /* Fall through */
 CASE(UGREF_TAIL_INVOKE) { /* Never produced by compiler */
   /* Because of optimization, we may get re-dispatched to here. */
   RELEASE_POSSIBLE_LOCK;
@@ -1391,6 +1544,17 @@ CASE(JUMP_TRUE) {
   NEXT;
 }
 
+CASE(JUMP_FALSE_V) {
+  offset = fetch_next();
+  if (vm->val == STk_false) { vm->val = STk_void; vm->pc += offset; }
+  NEXT;
+}
+CASE(JUMP_TRUE_V) {
+  offset = fetch_next();
+  if (vm->val != STk_false) { vm->val = STk_void; vm->pc += offset; }
+  NEXT;
+}
+
 CASE(JUMP_NUMDIFF) {
   offset = fetch_next(); if (!STk_numeq2(pop(), vm->val)) vm->pc += offset; NEXT;
 }
@@ -1441,6 +1605,12 @@ CASE(SET_CUR_MOD) {
   vm->env = vm->val;
   STk_select_module(vm->val);
   NEXT0;
+}
+
+CASE(SYMBOL_VALUE) { // NOTE: No default value possible. Useful to have one?
+  SCM var = pop();
+  vm->val = STk_symbol_value(var, vm->val, NULL);
+  NEXT1;
 }
 
 
@@ -1556,16 +1726,13 @@ CASE(PUSH_HANDLER) {
 do_push_handler:
 
   /* place the value in val on the stack as well as the value of handlers */
-  if (STk_procedurep(vm->val) == STk_false)
+  if (STk_procedurep(vm->val) == STk_false && !SYMBOLP(vm->val))
     STk_error("bad exception handler ~S", vm->val);
 
   vm->top_jmp_buf = &jb;
 
-  if (MY_SETJMP(jb)) {
-    /* We come back from an error. */
-    set_signal_mask(jb.blocked);
-  }
-  else {
+  if (MY_SETJMP(jb) == 0) {
+    /* We do not come back from an error. */
     SAVE_VM_STATE();
     SAVE_HANDLER_STATE(vm->val, vm->pc+offset);
   }
@@ -1647,10 +1814,6 @@ CASE(DBG_VM)  {
   ;
 }
 
-CASE(UNUSED_4)
-CASE(UNUSED_5)
-CASE(UNUSED_6)
-CASE(UNUSED_7)
 CASE(UNUSED_8)
 CASE(UNUSED_9)
 CASE(UNUSED_10)
@@ -1851,7 +2014,7 @@ CASE(IN_CDR)    {
 CASE(IN_NULLP)  { vm->val = MAKE_BOOLEAN(vm->val == STk_nil);              NEXT1;}
 CASE(IN_LIST)   { vm->val = listify_top(fetch_next(), vm);                 NEXT1;}
 CASE(IN_NOT)    { vm->val = SCHEME_NOT(vm->val);                           NEXT1;}
-
+CASE(IN_PAIRP)  { vm->val = MAKE_BOOLEAN(CONSP(vm->val));                  NEXT1;}
 
 CASE(IN_EQUAL)  { vm->val = STk_equal(pop(), vm->val);                     NEXT1;}
 CASE(IN_EQV)    { vm->val = STk_eqv(pop(), vm->val);                       NEXT1;}
@@ -1917,10 +2080,11 @@ CASE(IN_SSET)   {
   UNREG_CALL_PRIM();
   NEXT0;
 }
- CASE(IN_CXR) {  //FIXME: register
+
+CASE(IN_CXR) {  //FIXME: register
   vm->val= STk_cxr(vm->val, fetch_const());
   NEXT1;
- }
+}
 
 /* ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ */
 FUNCALL:  /* (int nargs, int tailp) */
@@ -1946,7 +2110,6 @@ FUNCALL:  /* (int nargs, int tailp) */
         nm       = STk_make_next_method(vm->val, nargs, argv, methods);
         vm->val  = INST_SLOT(CAR(methods), S_procedure);
         SET_NEXT_METHOD(vm->val, nm);
-        /* FALLTHROUGH */
       } else {
         SCM gf, args;
 
@@ -2034,7 +2197,7 @@ FUNCALL:  /* (int nargs, int tailp) */
       SCM l, func, *tmp, *argv;
       int len;
 
-      if (nargs == 0) STk_error("no function given to apply");
+      if (nargs < 2) STk_error("apply needs at least 2 arguments");
 
       nargs -= 1;
       argv   = vm->sp + nargs;
@@ -2138,16 +2301,16 @@ FUNCALL:  /* (int nargs, int tailp) */
   RETURN_FROM_PRIMITIVE();
 end_funcall:
   NEXT;
-}
+} /* FUNCALL: */
 /* ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ */
 #ifndef USE_COMPUTED_GOTO
-      default:
-        STk_panic("INSTRUCTION %d NOT IMPLEMENTED\n", byteop);
-    }
-  } /* for( ; ; ) */
+      default: { STk_panic("INSTRUCTION %d NOT IMPLEMENTED\n", byteop); }
+    } /* switch (byteop) */
+  } /* for ( ; ; ) */
+
 #endif
   STk_panic("abnormal exit from the VM");
-}
+} /* run_vm */
 
 void STk_raise_exception(SCM cond)
 {
@@ -2179,8 +2342,19 @@ void STk_raise_exception(SCM cond)
   /* Execute the procedure handler on behalf of the old handler (since the
    * procedure can be itself erroneous).
    */
-  vm->val = STk_C_apply(proc, 1, cond);
-
+  if (SYMBOLP(proc)) {
+    // Special case: the handler is a symbol and not a function. We just
+    // patch, if possible, the location of the condition to this symbol. This
+    // permits to force the culprit of the error to another location than the
+    // original one. After that, we just raise the (eventually patched)
+    // condition.
+    if (CONDP(cond) && STk_cond_has_typep(cond, STk_err_mess_condition)==STk_true) {
+      STk_int_struct_set(cond, STk_intern("location"), proc); // patch location
+    }
+    vm->val = STk_raise(cond);
+  } else {
+    vm->val = STk_C_apply(proc, 1, cond);
+  }
   /*
    * Return to the good "run_vm" incarnation
    */
@@ -2195,14 +2369,28 @@ void STk_raise_exception(SCM cond)
  * ,(link-srfi 18).
 doc>
 */
+
+static SCM search_exception_handler(SCM *hdlrs)
+{
+  if (hdlrs  == NULL)
+    return STk_false;
+  else {
+    SCM proc = (SCM) HANDLER_PROC(hdlrs);
+
+    if (SYMBOLP(proc))
+      // We are in the context of a claim-error. This is not the searched
+      // function. Find the parent handler
+      return search_exception_handler((SCM *) HANDLER_PREV(hdlrs));
+    return proc;
+  }
+}
+
+
 DEFINE_PRIMITIVE("current-exception-handler", current_handler, subr0, (void))
 {
   vm_thread_t *vm = STk_get_current_vm();
 
-  if (vm->handlers == NULL)
-    return STk_false;
-  else
-    return (SCM) HANDLER_PROC(vm->handlers);
+  return search_exception_handler(vm->handlers);
 }
 
 /*
@@ -2219,6 +2407,29 @@ DEFINE_PRIMITIVE("%pop-exception-handler", pop_handler, subr0, (void))
 
 /*===========================================================================*\
  *
+ *                         A L L O C A T I O N S
+ *
+\*===========================================================================*/
+void STk_vm_inc_allocs(vm_thread_t *vm, size_t sz)
+{
+  vm->allocations     += 1;
+  vm->bytes_allocated += sz;
+}
+
+/*===========================================================================* \
+ *
+ *                         Dynamic environment
+ *
+\*===========================================================================*/
+DEFINE_PRIMITIVE("%dynamic-environment", dynenv, subr0, (void))
+{
+  vm_thread_t *vm = STk_get_current_vm();
+
+  return clone_env(vm->env, vm);
+}
+
+/*===========================================================================* \
+ *
  *                         C O N T I N U A T I O N S
  *
 \*===========================================================================*/
@@ -2234,6 +2445,37 @@ void STk_get_stack_pointer(void **addr)
   *addr = (void *) &c;
 }
 
+
+// Adding a compiler pragma to ignore warnings about clobbered
+// variable. Generally declaring the variable as volatile is OK, but if we do
+// that, it complains that the actual parameter is a volatile whereas formal
+// parameter is not declared as such (passing by an auxiliary variable doesn't
+// help.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wclobbered"
+
+
+/* `%make-continuation` is the primitive that captures the current
+   continuation.
+
+   It basically:
+
+   1. Determines the size of the C stack and the start address;
+   2. Determines the size of the Scheme stack;
+   3. Allocates a object of type `struct continuation_obj`, but whose
+      size is that of the continuation structure *plus* the size of
+      the two stacks;
+   4. Copies the sizes of the stack into the continuation object;
+   5. Calls `patch_environment(vm)`. This will clone the environments
+      down through the activation records (we cannot just copy the stack;
+      the values must be copied to the ones at the time the continuation
+      was captured);
+   6. Copies the VM registers into the continuation;
+   7. Allocates and copy the Scheme stack and the C stack;
+   8. Marks the continuation as fresh;
+   9. Uses the usual `setjmp` method to either return the continuation
+      object (if it's the first time it is used) or return the
+      continuation value (if it is getting back after being caputred).           */
 DEFINE_PRIMITIVE("%make-continuation", make_continuation, subr0, (void))
 {
   SCM z;
@@ -2293,7 +2535,6 @@ DEFINE_PRIMITIVE("%make-continuation", make_continuation, subr0, (void))
   memcpy(k->cstack, cstart, csize);
 
   k->fresh = 1;
-
   if (MY_SETJMP(k->state) == 0) {
     /* This is the initial call to %make_continuation */
     return z;
@@ -2305,6 +2546,9 @@ DEFINE_PRIMITIVE("%make-continuation", make_continuation, subr0, (void))
     return STk_get_current_vm()->val;
   }
 }
+#pragma GCC diagnostic pop
+
+
 
 #define CALL_CC_SPACE   1024    /* Add some space for restoration bookkeeping */
 
@@ -2312,6 +2556,22 @@ DEFINE_PRIMITIVE("%make-continuation", make_continuation, subr0, (void))
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #pragma GCC diagnostic ignored "-Winfinite-recursion"
 
+/* restore_cont_jump is the final step when restoring a continuation.
+
+  - parameter k is used to get the beginning and end of the C stack to
+    be restored;
+  - parameter addr is the current top of the C stack;
+  - vm (obtained inside the function) is THIS thread;
+  - vm->start_stack is the beginning of the stack (in this thread).
+
+  1. Calculate the distance from beginning to the top, in order to
+     be sure that there is enough room (if the current stack is shorter
+     than the old, we cannot just copy over the top!)
+  2. If there's not enough space, call ourselves recursively. Sounds strange,
+     but -- with each recursive call, we allocate 1024 bytes (see at the
+     beginning of the function)!
+  3. memcpy from the beginning to the (new) top.
+  4. longjump to the saved state, but this time return 1.      */
 static void restore_cont_jump(struct continuation_obj *k, void *addr){
   char unused_buf[1024];  /* needed here to arbitrarily use some stack space */
   vm_thread_t *vm = STk_get_current_vm();
@@ -2334,6 +2594,24 @@ static void restore_cont_jump(struct continuation_obj *k, void *addr){
 #pragma GCC diagnostic pop
 
 
+/* %restore-continuation is called when we do (k val) inside a
+   (call/cc (lambda (k) ...)).
+
+   This is what it does:
+
+   1. Copies the continuation information into the VM registers;
+   2. Copies `value` into VM's `val` register (because the value is not
+      part of the continuation, it was passed now to
+      `%restore-continuation`);
+   3. Sets `fresh` to `0` in the continuation (marks it as already
+      restored);
+   4. Copies the Scheme stack from the continuation, overriding the
+      current Scheme stack (no need to check if it fits, since the Scheme
+      stack has a fixed size and has been allocated already);
+   5. Gets the address of the current top of the C stack. This is done by
+      calling `STk_get_stack_pointer(&addr)`;
+   6. Calls `restore_cont_jump(k, addr)`, where `k` is the continuation
+      and `addr` is the top of the C stack.                                    */
 DEFINE_PRIMITIVE("%restore-continuation", restore_cont, subr2, (SCM cont, SCM value))
 {
   struct continuation_obj *k;
@@ -2460,7 +2738,7 @@ static inline STk_instr* read_code(SCM f, unsigned int len) /* read a code phras
   return res;
 }
 
-SCM STk_load_bcode_file(SCM f)
+SCM STk_load_bcode_file(SCM f, SCM env)
 {
   SCM consts, code_size, *save_constants, save_env;
   STk_instr *save_pc;
@@ -2488,7 +2766,7 @@ SCM STk_load_bcode_file(SCM f)
 
     vm->pc        = read_code(f, size);                      /* Read the code */
     vm->constants = VECTOR_DATA(consts);
-    vm->env       = vm->current_module;
+    vm->env       = env ? env : vm->current_module;
     run_vm(vm);
   }
 
@@ -2509,7 +2787,7 @@ int STk_load_boot(char *filename)
   tmp = STk_read(f, TRUE);
   if (tmp != STk_intern("STklos")) return -2;
 
-  tmp = STk_load_bcode_file(f);
+  tmp = STk_load_bcode_file(f, NULL);
   if (tmp == STk_false) return -3;
 
   /* The system has booted on the given file */
@@ -2558,6 +2836,42 @@ SCM STk_execute_C_bytecode(SCM all_consts, STk_instr *instr)
   return STk_void;
 }
 
+/*===========================================================================*\
+ *
+ *                       V M   I N T R O S P E C T I O N
+ *
+\*===========================================================================*/
+
+DEFINE_PRIMITIVE("%vm-config",vm_config, subr0, ()) {
+  SCM debug_vm =
+#ifdef DEBUG_VM
+    STk_true
+#else
+    STk_false
+#endif
+    ;
+
+  SCM stat_vm =
+#ifdef STAT_VM
+    STk_true
+#else
+    STk_false
+#endif
+    ;
+
+  SCM computed_goto =
+#ifdef USE_COMPUTED_GOTO
+    STk_true
+#else
+    STk_false
+#endif
+    ;
+
+  return STk_append2(LIST2(STk_makekey("computed-goto"), computed_goto),
+                     STk_append2(LIST2(STk_makekey("debug-vm"), debug_vm),
+                                 LIST2(STk_makekey("stat-vm"), stat_vm)));
+}
+
 
 int STk_init_vm()
 {
@@ -2567,6 +2881,7 @@ int STk_init_vm()
   STk_global_store = STk_must_malloc(GLOBAL_STORE_INIT_SIZE * sizeof(SCM));
   return TRUE;
 }
+
 
 int STk_late_init_vm()
 {
@@ -2587,8 +2902,19 @@ int STk_late_init_vm()
   ADD_PRIMITIVE(continuationp);
   ADD_PRIMITIVE(fresh_continuationp);
 
+  ADD_PRIMITIVE(dynenv);
+  ADD_PRIMITIVE(vm_config);
+
 #ifdef STK_DEBUG
   ADD_PRIMITIVE(set_vm_debug);
+#endif
+#ifdef STAT_VM
+  ADD_PRIMITIVE(vm_dump_stat);
+  ADD_PRIMITIVE(vm_reset_stat);
+  STk_make_C_parameter("%vm-collect-stats",
+                       STk_false,
+                       vm_collect_stats,
+                       STk_STklos_module);
 #endif
   return TRUE;
 }

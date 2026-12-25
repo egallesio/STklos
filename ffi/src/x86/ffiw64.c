@@ -1,5 +1,5 @@
 /* -----------------------------------------------------------------------
-   ffiw64.c - Copyright (c) 2018 Anthony Green
+   ffiw64.c - Copyright (c) 2018, 2026 Anthony Green
               Copyright (c) 2014 Red Hat, Inc.
 
    x86 win64 Foreign Function Interface
@@ -30,6 +30,7 @@
 #include <ffi_common.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <tramp.h>
 
 #ifdef X86_WIN64
@@ -53,7 +54,8 @@ extern void ffi_call_win64 (void *stack, struct win64_call_frame *,
 ffi_status FFI_HIDDEN
 EFI64(ffi_prep_cif_machdep)(ffi_cif *cif)
 {
-  int flags, n;
+  int flags;
+  size_t n;
 
   switch (cif->abi)
     {
@@ -63,6 +65,16 @@ EFI64(ffi_prep_cif_machdep)(ffi_cif *cif)
     default:
       return FFI_BAD_ABI;
     }
+
+#ifdef FFI_TARGET_HAS_VECTOR_TYPE
+  /* This backend does not marshal vectors.  When it is built alongside
+     ffi64.c, ffi_prep_cif_core lets them through, so reject them here.  */
+  if (ffi_type_contains_vector (cif->rtype))
+    return FFI_BAD_TYPEDEF;
+  for (n = 0; n < cif->nargs; n++)
+    if (ffi_type_contains_vector (cif->arg_types[n]))
+      return FFI_BAD_TYPEDEF;
+#endif
 
   flags = cif->rtype->type;
   switch (flags)
@@ -99,11 +111,17 @@ EFI64(ffi_prep_cif_machdep)(ffi_cif *cif)
 
   /* Each argument either fits in a register, an 8 byte slot, or is
      passed by reference with the pointer in the 8 byte slot.  */
+  if (cif->nargs > INT_MAX / 8 - 1)
+    return FFI_BAD_TYPEDEF;
   n = cif->nargs;
   n += (flags == FFI_TYPE_STRUCT);
   if (n < 4)
     n = 4;
-  cif->bytes = n * 8;
+  /* cif->bytes is unsigned: refuse an argument area it cannot describe
+     rather than truncating it and making the call with a short stack.  */
+  if (n > UINT_MAX / 8)
+    return FFI_BAD_TYPEDEF;
+  cif->bytes = (unsigned) (n * 8);
 
   return FFI_OK;
 }
@@ -115,28 +133,59 @@ EFI64(ffi_prep_cif_machdep)(ffi_cif *cif)
 #if defined(_MSC_VER)
 #pragma runtime_checks("s", off)
 #endif
+FFI_ASAN_NO_SANITIZE
 static void
 ffi_call_int (ffi_cif *cif, void (*fn)(void), void *rvalue,
 	      void **avalue, void *closure)
 {
-  int i, j, n, flags;
+  unsigned i, j, n;
+  int flags;
   UINT64 *stack;
   size_t rsize;
   struct win64_call_frame *frame;
   ffi_type **arg_types = cif->arg_types;
-  int nargs = cif->nargs;
+  void **avalue_copy = NULL;
+  unsigned nargs = cif->nargs;
 
   FFI_ASSERT(cif->abi == FFI_GNUW64 || cif->abi == FFI_WIN64);
 
-  /* If we have any large structure arguments, make a copy so we are passing
-     by value.  */
+  /* If we have any int128 or irregularly sized structure arguments,
+     make a copy so we are passing by value.  The pointer array is cloned
+     first: the caller owns avalue[] and may reuse it for another call,
+     so it must not be modified.  */
   for (i = 0; i < nargs; i++)
     {
       ffi_type *at = arg_types[i];
-      int size = at->size;
-      if (at->type == FFI_TYPE_STRUCT && size > 8)
+      size_t size = at->size;
+      bool needcopy = false;
+
+      switch (at->type)
+	{
+	case FFI_TYPE_UINT128:
+	case FFI_TYPE_SINT128:
+	  needcopy = true;
+	  break;
+	case FFI_TYPE_STRUCT:
+	  switch (size)
+	    {
+	    case 1:
+	    case 2:
+	    case 4:
+	    case 8:
+	      break;
+	    default:
+	      needcopy = true;
+	    }
+	}
+      if (needcopy)
         {
           char *argcopy = alloca (size);
+          if (avalue_copy == NULL)
+            {
+              avalue_copy = alloca (nargs * sizeof (void *));
+              memcpy (avalue_copy, avalue, nargs * sizeof (void *));
+              avalue = avalue_copy;
+            }
           memcpy (argcopy, avalue[i], size);
           avalue[i] = argcopy;
         }
@@ -227,7 +276,7 @@ EFI64(ffi_prep_closure_loc)(ffi_closure* closure,
 		      ffi_cif* cif,
 		      void (*fun)(ffi_cif*, void*, void**, void*),
 		      void *user_data,
-		      void *codeloc)
+		      void *codeloc MAYBE_UNUSED)
 {
   static const unsigned char trampoline[FFI_TRAMPOLINE_SIZE - 8] = {
     /* endbr64 */

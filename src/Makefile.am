@@ -1,6 +1,6 @@
 # Makefile.am for STklos source file
 #
-# Copyright © 2000-2023 Erick Gallesio <eg@stklos.net>
+# Copyright © 2000-2026 Erick Gallesio <eg@stklos.net>
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -29,7 +29,7 @@ STKLOS_BINARY ?= ./stklos
 STKLOS_FLAGS   = --no-init-file --case-sensitive
 
 
-extraincdir     = $(DESTDIR)@INCLUDEDIR@
+extraincdir     = @INCLUDEDIR@/stklos
 extrainc_DATA   = stklos.h extraconf.h stklosconf.h socket.h fport.h
 
 bin_PROGRAMS    = stklos
@@ -50,7 +50,7 @@ endif
 
 stklos_SOURCES = base64.c boolean.c boot.c box.c char.c \
  cond.c  cpointer.c dynload.c env.c error.c extend.c ffi.c fixnum.c \
- fport.c gnu-getopt.c hash.c keyword.c lib.c \
+ fport.c hash.c keyword.c icall.c lib.c \
  list.c misc.c md5.c number.c object.c parameter.c \
  path.c port.c print.c proc.c process.c promise.c read.c regexp.c  \
  signal.c sio.c socket.c sport.c stklos.c str.c struct.c symbol.c \
@@ -118,10 +118,10 @@ $(DOCDB): $(stklos_SOURCES)
 	$(STKLOS_BINARY) $(STKLOS_FLAGS) -b boot.img -f ../doc/extract-doc $(stklos_SOURCES) > $(DOCDB)
 
 clean-am:
-	/bin/rm -f *.o $(DOCDB) git-info.h boot.ok stklos
+	rm -f *.o $(DOCDB) git-info.h boot.ok stklos
 
 distclean: clean
-	/bin/rm -f boot.img Makefile extraconf.h stklos stamp-h1 stklosconf.h
+	rm -f boot.img Makefile extraconf.h stklos stamp-h1 stklosconf.h
 
 
 uninstall-hook:

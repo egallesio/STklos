@@ -1,7 +1,7 @@
 # Makefile for STklos lib
 #
 #
-# Copyright © 2000-2024 Erick Gallesio <eg@stklos.net>
+# Copyright © 2000-2026 Erick Gallesio <eg@stklos.net>
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -22,13 +22,14 @@
 #    Creation date: 11-Apr-2000 10:30 (eg)
 
 SUBDIRS = Match.d SILex.d Lalr.d   \
-	      scheme stklos streams srfi
+	      streams scheme stklos srfi
 
 COMP ?= ../utils/tmpcomp
 STKLOS_BINARY ?= ../src/stklos
 STKLOS_FLAGS   = --no-init-file --case-sensitive
 
-scheme_BOOT = assembler.stk \
+scheme_BOOT = autoloads.stk \
+          assembler.stk     \
           bb.stk            \
           bonus.stk         \
           boot.stk          \
@@ -68,32 +69,22 @@ scheme_extra = STklos.init
 
 SRC_STK = bigmatch.stk        \
           conditions.stk      \
-          describe.stk        \
-          env.stk             \
           expand.ss           \
           full-syntax.stk     \
-          getopt.stk          \
           lex-rt.stk          \
           make-C-boot.stk     \
-          pretty-print.stk    \
-          slib.stk            \
-          trace.stk
+          slib.stk
 
 
 scheme_OBJS = bigmatch.ostk     \
           conditions.ostk       \
           full-syntax.ostk      \
-          describe.ostk         \
-          env.ostk              \
-          getopt.ostk           \
           lex-rt.ostk           \
-          pretty-print.ostk     \
-          slib.ostk             \
-          trace.ostk
+          slib.ostk
 
-SRC_C         = readline-complete.c
+SRC_C         = readline-utils.c
 SRC_C_STK     =
-scheme_SOLIBS = readline-complete.@SH_SUFFIX@
+scheme_SOLIBS = readline-utils.@SH_SUFFIX@
 
 
 DOCDB       = DOCDB
@@ -101,8 +92,8 @@ BASEDIR     = ..
 
 
 #======================================================================
-schemedir       = $(DESTDIR)@SCMDIR@
-schemelibdir    = $(DESTDIR)@EXECDIR@
+schemedir       = @SCMDIR@
+schemelibdir    = @EXECDIR@
 scheme_DATA     = $(scheme_extra) $(scheme_OBJS)
 schemelib_DATA  = $(scheme_SOLIBS)
 scheme_sources  = $(scheme_BOOT) $(scheme_extra) $(SRC_STK) $(SRC_C)
@@ -122,7 +113,7 @@ SUFFIXES = .stk .ostk .scm  -incl.c  .$(SH_SUFFIX) .c
 	@CC@ @CFLAGS@ @CPPFLAGS@ @STKCFLAGS@ @SH_COMP_FLAGS@ \
 		-I../src @GCINC@ -c -o $*.o $*.c
 	@SH_LOADER@ @LDFLAGS@ @SH_LOAD_FLAGS@ -o $*.@SH_SUFFIX@ $*.o @DLLIBS@
-	/bin/rm -f $*.o
+	rm -f $*.o
 
 #======================================================================
 
@@ -159,9 +150,9 @@ generate-git-info:
 		$(STKLOS_BINARY) $(STKLOS_FLAGS) -b ../src/boot.img    \
 		-f make-C-boot.stk -- boot.img3 ../src/boot.c);        \
 	   echo "*** Recompile STklos";                            \
-	   (cd ../src; $(MAKE) stklos);                            \
+	   (cd ../src && $(MAKE) stklos);                            \
 	   echo "*** Cleaning useless images";                     \
-	   /bin/rm boot.img[0-3] instr[0-3];                       \
+	   rm boot.img[0-3] instr[0-3];                       \
 	else                                                       \
 	   echo "*** Boot file creation failed";                   \
 	   exit 1;                                                 \
@@ -170,7 +161,7 @@ generate-git-info:
 # Installation of *.stk files
 install-sources:
 	@for i in $(SUBDIRS) ;do \
-	   (cd $$i; $(MAKE) install-sources)\
+	   (cd $$i && $(MAKE) install-sources)\
 	done
 	cp $(SRC_STK) $(scheme_BOOT) $(DESTDIR)$(schemedir)
 
@@ -186,6 +177,8 @@ slib.ostk: slib.stk STklos.init
 STklos.init: srfi/59.stk
 srfi/59.ostk:
 	(cd srfi; make 59.ostk)
+stklos/getopt.ostk:
+	(cd stklos; make getopt.ostk)
 
 
 lib/scheme: lib
@@ -196,17 +189,18 @@ lib/srfi: lib/scheme lib/stklos lib/streams
 #
 # SRFIs support
 #
-# If ./srfis.stk we must rebuild
+# If ./srfis.stk is touched we must rebuild
 #     - srfis-data.scm (used by SRFI0 and features)
-srfis-data.scm: srfis.stk getopt.ostk
-	$(STKLOS_BINARY) -q -l srfis.stk \
+#     - the text file SUPPORTED-SRFIS at toplevel
+srfis-data.scm: ../etc/srfis.stk stklos/getopt.ostk
+	$(STKLOS_BINARY) -c -q -l ../etc/srfis.stk \
 	                 -f ../utils/update-srfi-list.stk \
                      -- --internal > $@
-	(cd ..; $(MAKE) SUPPORTED-SRFIS)
+	(cd .. && $(MAKE) SUPPORTED-SRFIS)
 
 doc: $(DOCDB)
 	@for i in $(SUBDIRS) ;do \
-	   (cd $$i; $(MAKE) doc)\
+	   (cd $$i && $(MAKE) doc)\
 	done
 
 
@@ -214,20 +208,20 @@ $(DOCDB): $(scheme_sources)
 	$(STKLOS_BINARY) -q -c -f ../doc/extract-doc $(scheme_sources) > $(DOCDB)
 
 clean:
-	/bin/rm -f $(scheme_OBJS) $(scheme_SOLIBS) ./srfis-data.scm
+	rm -f $(scheme_OBJS) $(scheme_SOLIBS) ./srfis-data.scm
 	@for i in $(SUBDIRS) ;do \
-	   (cd $$i; $(MAKE) clean)\
+	   (cd $$i && $(MAKE) clean)\
 	done
 
 distclean: clean
-	/bin/rm -f Makefile
+	rm -f Makefile
 	touch boot.stk
 	@for i in $(SUBDIRS) ;do \
-	   (cd $$i; $(MAKE) distclean)\
+	   (cd $$i && $(MAKE) distclean)\
 	done
 
 uninstall-hook:
-	(cd $(schemedir) && rm -f $(DOCDB) $(scheme_sources))
+	(cd $(schemedir) && rm -f $(DOCDB) $(scheme_sources)) || true
 	rmdir $(schemedir) $(schemelibdir) || true
 
 

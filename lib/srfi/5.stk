@@ -2,7 +2,7 @@
 ;;;;
 ;;;; srfi-5.stk         -- Implementattion of SRFI-5
 ;;;;
-;;;; Copyright © 2020-2022 Erick Gallesio - I3S-CNRS/Polytech Nice-Sophia <eg@unice.fr>
+;;;; Copyright © 2020-2025 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -45,6 +45,7 @@
 
 
 (define-module srfi/5
+  (import (scheme base))
   (export let)
   (define-macro (let bindings . body)
 
@@ -71,7 +72,8 @@
 
      ((list?  bindings)
       ;; ==== Unamed
-      `(%let ,bindings ,@body))
+      ;; generate a function call (will be optimized in let call by the compiler)
+      `((lambda ,(map car bindings) ,@body) ,@(map cadr bindings)))
 
      (else
       (let* ((name     bindings)

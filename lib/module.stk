@@ -1,7 +1,7 @@
 ;;;;
 ;;;; module.stk -- Module stuff
 ;;;;
-;;;; Copyright © 2000-2023 Erick Gallesio <eg@stklos.net>
+;;;; Copyright © 2000-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -22,6 +22,17 @@
 ;;;;           Author: Erick Gallesio [eg@unice.fr]
 ;;;;    Creation date:  1-Jun-2000 12:26 (eg)
 ;;;;
+
+;;; NOTE:
+;;;
+;;;
+;;; This code makes use of `list-deep-copy` because import sets, which are
+;;; alists, are copied. If one uses `list-copy`, then the assoc pairs are
+;;; not newly allocated, and are shared with the old import set. This will
+;;; cause problems, since this code uses set-cdr! to change the name of
+;;; a binding.
+;;;
+;;; So: *** use list-deep-copy, not list-copy! ***
 
 ;;=============================================================================
 ;;
@@ -113,7 +124,7 @@ doc>
                                (%module-create name)
                                (error 'select-module "module ~s does not exists" name)))))
     (when (and mod (not (eq? name 'STklos)))
-      (register-new-globals! (module-symbols mod)))
+      (%register-new-globals! (module-symbols mod)))
 
   ;; The real expansion of the select-module
   `(begin
@@ -179,10 +190,10 @@ doc>
   `(with-handler
       %module-handler
       (%%set-current-module (%module-create ',name))
-      (%%when-compile (compiler-current-module ,newmod))
+      (when-compile (compiler-current-module ,newmod))
       ,@body
-      (%%when-compile (compiler-current-module ,oldmod))
-      (%%set-current-module ( (%%in-scheme '%module-restore) ))
+      (when-compile (compiler-current-module ,oldmod))
+      (%%set-current-module ( [#%in-scheme '%module-restore] ))
       (values (void) ',name))))
 
 ;;=============================================================================
@@ -379,12 +390,12 @@ doc>
 
   (define (not-in-import-set clause symbol)
     ;; Signal an error only if we are not just importing for syntax.
-    ;; Teh problem comes from the fact that we must do compute the import
+    ;; The problem comes from the fact that we must do compute the import
     ;; clause two times (with only-syntax set to #t and #f).
     ;; In any case, the real import will always signal error, if some symbol
     ;; is not properly defined.
     (unless only-syntax
-      (error clause "symbol ~s is not in the import set" symbol)))
+      (error clause "symbol ~s is not in the import set of ~S" symbol lib)))
 
   (define (build-import-list lib lst imported)
     (if (null? lst)
@@ -431,18 +442,18 @@ doc>
     (let* ((mod       (eventually-load-library name))
            (imported  (build-import-list mod
                                          keylist
-                                         (list-copy (%module-exports mod)))))
+                                         (list-deep-copy (%module-exports mod)))))
       ;; Make aliases for all symbols in imported list
       (if only-syntax
           (for-each (lambda (pair)
                       (let ((val (symbol-value* (car pair) mod 'absent)))
                         (when (%syntax? val)
                           (%symbol-link (cdr pair) (car pair) lib mod))
-                        (register-new-global! (cdr pair))))
+                        (%register-new-global! (cdr pair))))
                       imported)
           (for-each (lambda (pair)
                       (%symbol-link (cdr pair) (car pair) lib mod)
-                      (register-new-global! (cdr pair)))
+                      (%register-new-global! (cdr pair)))
                     imported))))
 
   (define (add-imports lst imports)
@@ -476,10 +487,10 @@ doc>
                 (%grab-file-information (symbol->string (car x))))
               imp)
     ;; Do importation at compile time AND at execution time
-    (%do-imports (compiler-current-module) (list-copy imp) #t)
+    (%do-imports (compiler-current-module) (list-deep-copy imp) #t)
 
     ;; Run time expansion
-    `(%do-imports (current-module) (list-copy ',imp) #f)))
+    `(%do-imports (current-module) (list-deep-copy ',imp) #f)))
 
 (define (%%import lib modules)
   (let ((imp (%parse-imports modules)))
@@ -490,8 +501,17 @@ doc>
               imp)
     ;; Do importation at compile time AND at execution time
     ;(%do-imports  (compiler-current-module) (list-copy imp) #t)
-    (%do-imports lib (list-copy imp) #f)))
+    (%do-imports lib (list-deep-copy imp) #f)))
 
+
+;;
+;; A simple way to import a library given a name. It is more of les equivalent to
+;; (import name). This one is a function and not syntax and name can be computed.
+;;
+(define (%import-library name)
+  (%do-imports (current-module)
+               (list (list (%normalize-library-name name)))
+               #f))
 
 ;;=============================================================================
 ;;
@@ -536,7 +556,7 @@ doc>
           (let ((res (reverse! res)))
             ;; HACK: register exported symbols to avoid furteher useless
             ;; compilation messages.
-            (register-new-globals!  (map car res))
+            (%register-new-globals!  (map car res))
 
             ;; HACK: do the exportations in compiler-current-module to permit
             ;; the syntax publication in header of `.ostk` files. It means
@@ -634,7 +654,22 @@ doc>
 doc>
 |#
 (define-macro (in-module mod symb . default)
-  `(apply symbol-value* ',symb (find-module ',mod) ',default))
+  ;; If mod is the symbol SCHEME we know the user wants the SCHEME module.
+  ;; This is because:
+  ;;
+  ;; 1. That module cannot be renamed.
+  ;; 2. This is a macro, and we don't need to (and cannot!) evaluate its
+  ;;    arguments.
+  ;;
+  ;; So, in that case we can use the `#%in-scheme` internal call, which is
+  ;; much faster than using apply and symbol-value*.
+  ;; However, if the user wanted a default value, we revert to applying
+  ;; symbol-value*, because we'd need a handler around #%in-scheme, which
+  ;; becomes terribly slow.
+  (if (and (eq? mod 'SCHEME)
+           (null? default))
+      `(#%in-scheme ',symb)
+      `(apply symbol-value* ',symb (find-module ',mod) ',default)))
 
 
 ;;=============================================================================

@@ -1,6 +1,6 @@
 # Makefile for the R7RS SRFI standard libraries
 #
-# Copyright © 2021-2024 Erick Gallesio <eg@stklos.net>
+# Copyright © 2021-2026 Erick Gallesio <eg@stklos.net>
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -23,7 +23,7 @@
 
 #-======================================================================
 
-SUBDIRS=160
+SUBDIRS=160 274
 
 COMP ?= ../../utils/tmpcomp
 STKLOS_BINARY ?= ../../src/stklos
@@ -33,7 +33,8 @@ SO = @SH_SUFFIX@
 #
 # SRFI written in Scheme
 #
-SRC_STK   = 1.stk   \
+SRC_STK   = 0.stk   \
+            1.stk   \
             2.stk   \
             4.stk   \
             5.stk   \
@@ -55,6 +56,7 @@ SRC_STK   = 1.stk   \
             26.stk  \
             28.stk  \
             29.stk  \
+            30.stk  \
             31.stk  \
             34.stk  \
             35.stk  \
@@ -85,7 +87,9 @@ SRC_STK   = 1.stk   \
             94.stk  \
             95.stk  \
             96.stk  \
+            98.stk  \
             100.stk \
+            101.stk \
             111.stk \
             112.stk \
             113.stk \
@@ -103,9 +107,11 @@ SRC_STK   = 1.stk   \
             134.stk \
             135.stk \
             137.stk \
+            138.stk \
             141.stk \
             143.stk \
             144.stk \
+            145.stk \
             151.stk \
             152.stk \
             154.stk \
@@ -123,6 +129,7 @@ SRC_STK   = 1.stk   \
             185.stk \
             189.stk \
             190.stk \
+            192.stk \
             193.stk \
             195.stk \
             196.stk \
@@ -137,17 +144,31 @@ SRC_STK   = 1.stk   \
             222.stk \
             223.stk \
             224.stk \
+            225.stk \
             227.stk \
             228.stk \
             229.stk \
             230.stk \
             232.stk \
             233.stk \
+            234.stk \
             235.stk \
             236.stk \
-            244.stk
+            239.stk \
+            244.stk \
+            253.stk \
+            258.stk \
+            260.stk \
+            261.stk \
+            264.stk \
+            267.stk \
+            273.stk \
+            274.stk \
+            277.stk \
+            282.stk
 
-SRC_OSTK =  1.ostk   \
+SRC_OSTK =  0.ostk   \
+            1.ostk   \
             2.ostk   \
             4.ostk   \
             5.ostk   \
@@ -169,6 +190,7 @@ SRC_OSTK =  1.ostk   \
             26.ostk  \
             28.ostk  \
             29.ostk  \
+            30.ostk  \
             31.ostk  \
             34.ostk  \
             35.ostk  \
@@ -199,7 +221,9 @@ SRC_OSTK =  1.ostk   \
             94.ostk  \
             95.ostk  \
             96.ostk  \
+            98.ostk  \
             100.ostk \
+            101.ostk \
             111.ostk \
             112.ostk \
             113.ostk \
@@ -217,8 +241,10 @@ SRC_OSTK =  1.ostk   \
             134.ostk \
             135.ostk \
             137.ostk \
+            138.ostk \
             141.ostk \
             144.ostk \
+            145.ostk \
             143.ostk \
             151.ostk \
             152.ostk \
@@ -237,6 +263,7 @@ SRC_OSTK =  1.ostk   \
             185.ostk \
             189.ostk \
             190.ostk \
+            192.ostk \
             193.ostk \
             195.ostk \
             196.ostk \
@@ -251,16 +278,28 @@ SRC_OSTK =  1.ostk   \
             222.ostk \
             223.ostk \
             224.ostk \
+            225.ostk \
             227.ostk \
             228.ostk \
             229.ostk \
             230.ostk \
             232.ostk \
             233.ostk \
+            234.ostk \
             235.ostk \
             236.ostk \
-            244.ostk
-
+            239.ostk \
+            244.ostk \
+            253.ostk \
+            258.ostk \
+            260.ostk \
+            261.ostk \
+            264.ostk \
+            267.ostk \
+            273.ostk \
+            274.ostk \
+            277.ostk \
+            282.ostk
 
 #
 # SRFIs written in C and Scheme
@@ -277,8 +316,8 @@ BASEDIR= ../..
 SOURCES= $(SRC_C) $(SRC_STK) $(SRC_C_STK)
 
 #======================================================================
-srfidir       = $(DESTDIR)@SCMDIR@/srfi
-srfilibdir    = $(DESTDIR)@EXECDIR@/srfi
+srfidir       = @SCMDIR@/srfi
+srfilibdir    = @EXECDIR@/srfi
 srfi_DATA     = $(SRC_OSTK)
 srfilib_DATA  = $(SRC_SHOBJ)
 srfi_sources  = $(SRC_STK)
@@ -295,7 +334,7 @@ SUFFIXES = .stk .ostk .stk -incl.c .$(SO) .c
 	@CC@ @CFLAGS@ @CPPFLAGS@ @STKCFLAGS@ @SH_COMP_FLAGS@ \
 		-I../../src @GCINC@ @GMPINC@ -c -o $*.o $*.c
 	@SH_LOADER@ @LDFLAGS@ @SH_LOAD_FLAGS@ -o $*.$(SO) $*.o @DLLIBS@
-	@/bin/rm -f $*.o
+	@rm -f $*.o
 
 #======================================================================
 # Dependencies
@@ -309,6 +348,7 @@ SUFFIXES = .stk .ostk .stk -incl.c .$(SO) .c
 74.ostk: 4.ostk 26.ostk 60.ostk 66.ostk
 94.ostk: 60.ostk
 95.ostk:  ../scheme/sort.$(SO)
+101.ostk: ../scheme/rlist.$(SO)
 113.ostk: ../scheme/set.ostk
 115.ostk: ../scheme/regex.ostk
 116.ostk: ../scheme/ilist.$(SO)
@@ -337,75 +377,107 @@ SUFFIXES = .stk .ostk .stk -incl.c .$(SO) .c
 217.ostk: ../stklos/itrie.$(SO)
 221.ostk: 41.ostk 158.ostk
 224.ostk: ../scheme/comparator.ostk
+234.ostk: 1.ostk 11.ostk 26.ostk
 235.ostk: 1.ostk
+260.ostk: 27.$(SO)
+267.ostk: 35.ostk 117.ostk 217.ostk
+274.ostk: 274/base.ostk 274/41.ostk 274/134.ostk 274/158.ostk
+
+25-incl.c:    25.stk
+27-incl.c:    27.stk
+101-incl.c:  101.stk
+116-incl.c:  116.stk
+170-incl.c:  170.stk
+175-incl.c:  175.stk
+178-incl.c:  178.stk
+238-incl.c:  238.stk
 
 
-25.$(SO):  25-incl.c  25.c
-27.$(SO):  27-incl.c  27.c
-116.$(SO): 128.ostk 116-incl.c 116.c
-170.$(SO): 170-incl.c 170.c
-175.$(SO): 175-incl.c 175.c
-178.$(SO): 178-incl.c 178.c
-238.$(SO): 238-incl.c 238.c
+25.$(SO):  25-incl.c  25.c 25.stk
+27.$(SO):  27-incl.c  27.c 27.stk
+101.$(SO): 101-incl.c 101.c 101.stk
+116.$(SO): 128.ostk 116-incl.c 116.c 116.stk
+170.$(SO): 170-incl.c 170.c 170.stk
+175.$(SO): 175-incl.c 175.c 175.stk
+178.$(SO): 178-incl.c 178.c 178.stk
+238.$(SO): 238-incl.c 238.c 238.stk
 
 ../streams/derived.ostk:
-	(cd ../streams; $(MAKE) derived.ostk)
+	(cd ../streams && $(MAKE) derived.ostk)
 ../scheme/list.$(SO):
-	(cd ../scheme; $(MAKE) list.$(SO))
+	(cd ../scheme && $(MAKE) list.$(SO))
 ../scheme/charset.ostk:
-	(cd ../scheme; $(MAKE) charset.ostk)
+	(cd ../scheme && $(MAKE) charset.ostk)
 ../scheme/set.ostk:
-	(cd ../scheme; $(MAKE) set.ostk)
+	(cd ../scheme && $(MAKE) set.ostk)
 ../scheme/ilist.$(SO):
-	(cd ../scheme; $(MAKE) ilist.$(SO))
+	(cd ../scheme && $(MAKE) ilist.$(SO))
 ../scheme/list-queue.ostk:
-	(cd ../scheme; $(MAKE) list-queue.ostk)
+	(cd ../scheme && $(MAKE) list-queue.ostk)
 ../scheme/hash-table.ostk:
-	(cd ../scheme; $(MAKE) hash-table.ostk)
+	(cd ../scheme && $(MAKE) hash-table.ostk)
 ../scheme/lseq.ostk:
-	(cd ../scheme; $(MAKE) lseq.ostk)
+	(cd ../scheme && $(MAKE) lseq.ostk)
 ../scheme/sort.$(SO):
-	(cd ../scheme; $(MAKE) sort.$(SO))
+	(cd ../scheme && $(MAKE) sort.$(SO))
+../scheme/rlist.$(SO):
+	(cd ../scheme && $(MAKE) rlist.$(SO))
 ../scheme/generator.ostk:
-	(cd ../scheme; $(MAKE) generator.ostk)
+	(cd ../scheme && $(MAKE) generator.ostk)
 ../scheme/ideque.ostk:
-	(cd ../scheme; $(MAKE) ideque.ostk)
+	(cd ../scheme && $(MAKE) ideque.ostk)
 ../scheme/division.ostk:
-	(cd ../scheme; $(MAKE) division.ostk)
+	(cd ../scheme && $(MAKE) division.ostk)
 ../scheme/flonum.$(SO):
-	(cd ../scheme; $(MAKE) division.$(SO))
+	(cd ../scheme && $(MAKE) division.$(SO))
 ../scheme/bitwise.$(SO):
-	(cd ../scheme; $(MAKE) bitwise.ostk)
+	(cd ../scheme && $(MAKE) bitwise.ostk)
 ../scheme/vector/@.ostk:
-	(cd ../scheme/vector; $(MAKE) @.ostk)
+	(cd ../scheme/vector && $(MAKE) @.ostk)
 ../scheme/regex.ostk:
-	(cd ../scheme;  $(MAKE) regexp.ostk)
+	(cd ../scheme && $(MAKE) regexp.ostk)
 
 ../stklos/itrie.$(SO):
-	(cd ../stklos; $(MAKE) itrie.$(SO))
+	(cd ../stklos && $(MAKE) itrie.$(SO))
+
+274/base.ostk:
+	(cd 274 && $(MAKE) base.ostk)
+274/41.ostk:
+	(cd 274 && $(MAKE) 41.ostk)
+274/134.ostk:
+	(cd 274 && $(MAKE) 134.ostk)
+274/158.ostk:
+	(cd 274 && $(MAKE) 158.ostk)
+
 #======================================================================
 
 install-data-hook:
-	(cd 160; $(MAKE) install)
+	(cd 160 && $(MAKE) install)
 
 install-sources:
 	@for i in $(SUBDIRS) ;do \
-	   (cd $$i; $(MAKE) install-sources)\
+	   (cd $$i && $(MAKE) install-sources)\
 	done
-	cp $(srfi_sources) $(srfidir)
+	install $(srfi_sources) $(DESTDIR)$(srfidir)
 
 clean:
 	rm -f $(srfi_OBJS) *-incl.c *~
-	(cd 160; $(MAKE) clean)
+	for i in $(SUBDIRS) ;do \
+	  (cd $$i && $(MAKE) clean); \
+	done
 
 distclean: clean
-	/bin/rm -f Makefile
-	(cd 160; $(MAKE) distclean)
+	rm -f Makefile
+	for i in $(SUBDIRS) ;do \
+	  (cd $$i && $(MAKE) distclean); \
+	done
 
 uninstall-hook:
-	(cd 160; $(MAKE) uninstall)
-	(cd $(srfidir); rm -f $(srfi_sources))
-	rmdir $(srfidir) || true
+	for i in $(SUBDIRS) ;do \
+	  (cd $$i && $(MAKE) uninstall); \
+	done
+	(cd $(DESTDIR)$(srfidir) && rm -f $(srfi_sources))
+	rmdir $(DESTDIR)$(srfidir) || true
 
 doc:
 	$(STKLOS_BINARY) $(STKLOS_FLAGS) -f ../../doc/extract-doc \

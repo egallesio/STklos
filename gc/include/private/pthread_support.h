@@ -4,6 +4,7 @@
  * Copyright (c) 1998 by Fergus Henderson.  All rights reserved.
  * Copyright (c) 2000-2009 by Hewlett-Packard Development Company.
  * All rights reserved.
+ * Copyright (c) 2009-2022 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -51,7 +52,7 @@ typedef struct GC_Thread_Rep {
                                   /* positive about the race between    */
                                   /* GC_has_other_debug_info and        */
                                   /* GC_suspend_handler_inner (which    */
-                                  /* sets store_stop.stack_ptr).        */
+                                  /* sets stop_info.stack_ptr).         */
 #   endif
 
     struct GC_Thread_Rep * next;  /* More recently allocated threads    */

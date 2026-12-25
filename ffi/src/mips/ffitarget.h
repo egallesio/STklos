@@ -32,16 +32,14 @@
 #error "Please do not include ffitarget.h directly into your source.  Use ffi.h instead."
 #endif
 
-#ifdef __linux__
-# include <asm/sgidefs.h>
-#elif defined(__rtems__)
+#ifdef __rtems__
 /*
  * Subprogram calling convention - copied from sgidefs.h
  */
 #define _MIPS_SIM_ABI32		1
 #define _MIPS_SIM_NABI32	2
 #define _MIPS_SIM_ABI64		3
-#elif !defined(__OpenBSD__) && !defined(__FreeBSD__)
+#elif !defined(__OpenBSD__) && !defined(__FreeBSD__) && !defined(__linux__)
 # include <sgidefs.h>
 #endif
 
@@ -111,6 +109,10 @@
 #define FFI_TYPE_STRUCT_DF     189
 #define FFI_TYPE_STRUCT_SMALL  93
 #define FFI_TYPE_STRUCT_SMALL2 109
+/* A struct of one 128-bit long double is returned in $f0 and $f1, not in
+   $f0 and $f2 like a long double: (FFI_TYPE_LONGDOUBLE << 4) +
+   FFI_TYPE_STRUCT.  */
+#define FFI_TYPE_STRUCT_LD     77
 
 #define FFI_TYPE_COMPLEX_SMALL    95
 #define FFI_TYPE_COMPLEX_SMALL2   111

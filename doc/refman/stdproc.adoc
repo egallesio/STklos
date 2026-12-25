@@ -1,6 +1,6 @@
 //  SPDX-License-Identifier: GFDL-1.3-or-later
 //
-//  Copyright © 2000-2024 Erick Gallesio <eg@stklos.net>
+//  Copyright © 2000-2026 Erick Gallesio <eg@stklos.net>
 //
 //           Author: Erick Gallesio [eg@unice.fr]
 //    Creation date: 26-Nov-2000 18:19 (eg)
@@ -144,6 +144,7 @@ quoted in programs.
 {{insertdoc 'pair-mutable?}}
 {{insertdoc 'list?}}
 {{insertdoc 'improper-list?}}
+{{insertdoc 'circular-list?}}
 {{insertdoc 'make-list}}
 {{insertdoc 'list}}
 {{insertdoc 'list*}}
@@ -195,8 +196,10 @@ the identifier `λ`.
 {{insertdoc 'symbol=?}}
 {{insertdoc 'symbol->string}}
 {{insertdoc 'string->symbol}}
-{{insertdoc 'string->uninterned-symbol}}
 {{insertdoc 'gensym}}
+{{insertdoc 'symbol-interned?}}
+{{insertdoc 'string->uninterned-symbol}}
+
 
 === Characters
 ((("ASCII")))
@@ -251,6 +254,8 @@ used. Hereafter, are some examples of characters:
 {{insertdoc 'char-downcase}}
 {{insertdoc 'char-foldcase}}
 {{insertdoc 'digit-value}}
+{{insertdoc 'char-utf8-category}}
+
 
 === Strings
 ((("string")))
@@ -450,6 +455,13 @@ need to be quoted in programs.
 {{insertdoc 'bytevector-append}}
 {{insertdoc 'string->utf8}}
 
+NOTE: {{rseven}} syntax for reading bytevectors is always available.  However,
+various SRFIs or the {{rseven}}-large `(scheme vector)` library propose an
+extended lexical syntax for uniform/homogeneos  vectors. See the
+documentation of the _<<accept_uvector_syntax, `accept-uvector-syntax`
+parameter object>>_, and the _<<uvector_syntax_directive, `#!uvector-syntax`
+read directive>>_.
+
 
 === Control features
 {{insertdoc 'procedure?}}
@@ -460,6 +472,8 @@ need to be quoted in programs.
 {{insertdoc 'for-each}}
 {{insertdoc 'string-for-each}}
 {{insertdoc 'vector-for-each}}
+{{insertdoc 'fold}}
+{{insertdoc 'reduce}}
 {{insertdoc 'every}}
 {{insertdoc 'any}}
 {{insertdoc 'call/cc}}
@@ -566,6 +580,7 @@ primitives.
 
 ==== Input
 {{insertdoc 'read}}
+{{insertdoc 'read-ci}}
 ((("SRFI-38")))
 {{insertdoc 'read-with-shared-structure}}
 [#readerctor]
@@ -633,6 +648,7 @@ that STklos supports.
 {{insertdoc 'find-path}}
 {{insertdoc 'current-loading-file}}
 {{insertdoc 'provided?}}
+{{insertdoc 'autoload}}
 
 ==== File Primitives
 {{insertdoc 'temp-file-prefix}}
@@ -741,10 +757,10 @@ use a `main` function in a Scheme program.
 
 === Keywords
 ((("keyword")))
-((("#!keyword-colon-position-none")))
-((("#!keyword-colon-position-before")))
-((("#!keyword-colon-position-after")))
-((("#!keyword-colon-position-both")))
+((("# !keyword-colon-position-none")))
+((("# !keyword-colon-position-before")))
+((("# !keyword-colon-position-after")))
+((("# !keyword-colon-position-both")))
 Keywords are symbolic constants which evaluate to themselves.
    By default, a keyword is a symbol whose first (or last) character is a colon
    (*_":"_*). Alternatively, to be compatible with other Scheme

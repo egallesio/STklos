@@ -1,7 +1,7 @@
 ;;;;
 ;;;; runtime.stk        -- Stuff necessary for bootstaping the system
 ;;;;
-;;;; Copyright © 2001-2024 Erick Gallesio <eg@stklos.net>
+;;;; Copyright © 2001-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -118,7 +118,7 @@
  * (set! (struct-ref x 'name) v) == (struct-set! x 'name v)
  * (set! (list-ref x i) v)       == (list-set! x i v)
  * @end lisp
- * Furhermore, Parameter Objects (see _<<_parameter_objects>>_) are
+ * Furhermore, Parameter Objects (see _<<doc_parameter_objects>>_) are
  * their own setter:
  * @lisp
  * (real-precision)              => 15
@@ -203,27 +203,32 @@ doc>
 |#
 (define-parameter stklos-debug-level 0
   (lambda (x)
-    (if (integer? x) x (error 'stklos-debug-level "bad integer" x))))
+    (unless (integer? x)
+      (error 'stklos-debug-level "bad integer" x))
+    (when (> x 0)
+      ; Do verify the SRFI-145 assume calls
+      (compiler:verify-assume #t))
+    (when (> x 1)
+      ;; Load-verbose when debug >= 2
+      (load-verbose #t))
+    ;; result is the user value x
+    x))
 
 ;; ----------------------------------------------------------------------
-;;      management of globals ...
-;; ----------------------------------------------------------------------
+;;      management of global variables ...
+;;
 ;; This should be in compiler module but it a nightmare with bootstrap.
+;; ----------------------------------------------------------------------
 (define-parameter compiler-known-globals '())
 
-(define (register-new-global! symbol)
+(define (%register-new-global! symbol)
   (let ((lst (compiler-known-globals)))
     (unless (memq symbol lst)
       (compiler-known-globals (cons symbol lst)))))
 
+(define (%register-new-globals! symbols)
+  (for-each %register-new-global! symbols))
 
-(define (register-new-globals! symbols)
-  (let ((lst (compiler-known-globals)))
-    (for-each (lambda (symbol)
-                (unless (memq symbol lst)
-                  (set! lst (cons symbol lst))))
-              symbols)
-    (compiler-known-globals lst)))
 
 ;; ----------------------------------------------------------------------
 ;;      Module management

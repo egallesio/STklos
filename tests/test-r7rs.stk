@@ -2,7 +2,7 @@
 ;;;;
 ;;;; test-r7rs.stk      -- Testing R7RS constructs/primitives
 ;;;;
-;;;; Copyright © 2011-2022 Erick Gallesio - Polytech Nice Sophia <eg@unice.fr>
+;;;; Copyright © 2011-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -45,6 +45,11 @@
       2
       (cond ((assv 'b '((a 1) (b 2))) => cadr)
             (else #f)))
+
+(test "R7RS cond.4 (exemple in 4.2.2)"
+      'ok
+      (let ((=> #f))
+        (cond (#t => 'ok))))
 
 (test "R7RS case.1"
       'composite
@@ -109,6 +114,10 @@
 (test "let.4" 20 (let ((x (let ((y 20))
                             y)))
                    x))
+(test "let.5" 'ok (let ((=> #f))
+                    (cond
+                     (#t => 'ok))))
+
 
 (test/compile-error "ill-formed let.1"
                     (let 1 2))
@@ -590,12 +599,84 @@
         10
         (plus 1 2 3 4)))
 
-(test "case-lambda.7"
-      *test-failed*
-      ( (case-lambda
-         ((a) a)
-         ((a b) (* a b)))
-       1 2 3))
+(test/error "case-lambda.7"
+            ( (case-lambda
+                ((a) a)
+                ((a b) (* a b)))
+              1 2 3))
+
+
+(let ((g #f)
+      (Z 10)
+      (f (lambda (x) (- x))))
+  (set! g (case-lambda
+            (()         Z)
+            ((a)        (f a))
+            ((a b c)    (/ (+ a b c) 3))
+            ((x . rest) (* x (apply * rest)))))
+
+  (test "case-lambda.8"
+        '(10 -5 200 120)
+        (list (g)       ; 10
+              (g 5)           ; -5
+              (g 100 200 300) ; 200
+              (g 2 3 4 5))))  ; 120
+
+;; lexical scope: the inner g (-) shadoes the outer g (+),
+;; so the result is -2.
+(test "case-lambda.9"
+      -2
+      (let ((f (lambda (z)
+                 (let ((g +))
+                   ((case-lambda
+                      ((a)  (let ((g -))
+                              (g a))))
+                    z)))))
+        (f 2)))
+
+;; nested
+(test "case-lambda.10"
+      '(-5 300 20)
+      (let ((f (case-lambda
+                 ((a)        (- a))
+                 ((a b)      (+ a b))
+                 ((a b c)    (let ((g (case-lambda
+                                        ((a) b))))
+                               (g -1))))))
+        (list (f 5)
+              (f 100 200)
+              (f 10 20 30))))
+
+;; lexical scope
+(test "case-lambda.11"
+      55
+      (let ((a 55)) ((case-lambda (() a)))))
+
+;; lexical scope: the inner g (-) shadoes the outer g (+),
+;; so the result is -2.
+(test "case-lambda.12"
+      -2
+      (let ((g log))
+        (let ((f (lambda (z)
+                   (let ((g +))
+                     ((case-lambda
+                        ((a)  (let ((g -))
+                                (g a))))
+                      z)))))
+          (f 2))))
+
+;; lexical scope: we override APPLY
+(test "case-lambda.13"
+      '(0 -9)
+      (let ((counter 0))
+        (let* ((ap apply)
+               (apply (lambda args
+                        (set! counter (+ 1 counter))
+                        (ap (car args) (cadr args)))))
+          (let ((x ((case-lambda
+                      ((a) (- a))) 9)))
+            (list counter x)))))
+
 ;; ======================================================================
 
 (test-subsection "5.3 Multiple-values definitions")
@@ -770,13 +851,39 @@
           (exact-integer-sqrt 99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999)
         (cons root rem)))
 
+(test "exact-integer-sqrt.5"
+      '(1234567 654321)
+      (receive (q r) (exact-integer-sqrt 1524156331810) (list q r)))
+
+(test "exact-integer-sqrt.6"
+      '(124 74)
+      (receive (q r) (exact-integer-sqrt 15450) (list q r)))
+
+(test "exact-integer-sqrt.7"
+      '(1073741823 2147483424)
+      (receive (q r) (exact-integer-sqrt 1152921504606846753) (list q r)))
+
+;; exact-integer-sqrt will internally call fxsqrt for fixnums:
+;; Why the loop? Well, it would be nice to test all cases near the edge so
+;; we will be sure no specific numeric strangeness happens. One point to
+;; keep in mind is that this is fairly portable: it will work for different
+;; architectures, with different bit lengths for fixnums (C 'sizeof(long)'
+;; may vary).
+(dotimes (k 1000)
+  (test "exact-integer-sqrt.8"
+        (- (greatest-fixnum) k)
+        (let ((res (receive (q r) (exact-integer-sqrt (- (greatest-fixnum) k)) (list q r))))
+          (let ((q (car res))
+                (r (cadr res)))
+            (+ (* q q) r)))))
+
 ;; -----------------------------------------------------------------
 (test-subsection "6.3 Booleans")
 
 (test "boolean=?.1" #t (boolean=? #true #t #t (= 2 2)))
 (test "boolean=?.2" #f (boolean=? #true #t #t (= 2 2) #false))
-(test "boolean=?.3" #t (boolean=? #t))
-(test "boolean=?.4" #t (boolean=? #f))
+(test/error "boolean=?.3" (boolean=? #t))
+(test/error "boolean=?.4" (boolean=? #f))
 
 
 ;;------------------------------------------------------------------
@@ -835,10 +942,11 @@
 ;;------------------------------------------------------------------
 (test-subsection "6.5 Symbols")
 
-(test "symbol=?.1" #t (symbol=? 'a 'a (string->symbol "a")))
-(test "symbol=?.2" #t (symbol=? '|A| (string->symbol "A")))
-(test "symbol=?.3" #f (symbol=? '|A| (string->symbol "a")))
-(test "symbol=?.4" #f (symbol=? 'a 'a "a"))
+(test "symbol=?.1" #t    (symbol=? 'a 'a (string->symbol "a")))
+(test "symbol=?.2" #t    (symbol=? '|A| (string->symbol "A")))
+(test "symbol=?.3" #f    (symbol=? '|A| (string->symbol "a")))
+(test/error "symbol=?.4" (symbol=? 'a 'a "a"))
+(test "symbol=?.5" #f    (eqv? (string->uninterned-symbol "x") (string->uninterned-symbol "x")))
 
 
 ;;-------------------------------------------------------------------
@@ -1245,6 +1353,29 @@ a")
 
 ;;------------------------------------------------------------------
 (test-subsection "6.10 Control features")
+
+
+(test "apply.1" 7 (apply + (list 3 4)))
+
+(let ((compose (lambda (f g)
+                 (lambda args
+                   (f (apply g args))))))
+  (test "apply.2" 30 ((compose sqrt *) 12 75)))
+
+(test/error "apply with 0 parameter" (apply))
+(test/error "apply with 1 parameter" (apply +))
+(test/error "apply with incorrect number of parameters.1" (apply cons '(1)))
+(test/error "apply with incorrect number of parameters.2" (apply cons '(1 2 3)))
+(test/error "apply with final arg not a list" (apply cons 1 2))
+(test/error "apply with an improper list" (apply list  '(1 2 3 4 . 5)))
+
+(test "apply ok.1" '(1 . 2) (apply cons '(1 2)))
+(test "apply ok.2" '(1 2 3 4 5) (apply list 1 '(2 3 4 5)))
+(test "apply ok.3" '(1 2 3 4 5) (apply list 1 2 '(3 4 5)))
+(test "apply ok.4" '(1 2 3 4 5) (apply list 1 2 3 4 5 '()))
+
+
+
 
 ;;; SRFI-13 redefines R7RS string-map in an incompatible way. Redefine
 ;;; string-map here to the R7RS version
@@ -1746,8 +1877,8 @@ a")
                         '(scheme write))) ; system lib
 
 
- ;; All modules have names now...
- (test "environment.0" #f (module-name e))
+;; EG: 2025-09-30 environment is no more a module
+;; (test "environment.0" #f (module-name e)) 
  (test "environment.1" "aaa" (eval 'a e))
  (test "environment.2" "bbb" (eval 'b e))
  (test/error "environment.3" (eval 'c e))
@@ -1772,11 +1903,13 @@ a")
 ;; less simpler import specs
 (define e1 (environment '(only (scheme base) + -) '(only (scheme write) display)))
 (define e2 (environment '(prefix (only (scheme base) + -) |foo:|)))
-
-(test "environment only" 3 (length (module-symbols e1)))
-(test "environment only+prefix"  #t (let ((symbs (module-symbols e2)))
-                                      (or (equal? symbs '(foo:+ foo:-))
-                                          (equal? symbs '(foo:- foo:+)))))
+(let ((environment-symbols (lambda (e)
+                             (module-symbols (%environment-dynamic-environment e)))))
+  
+  (test "environment only" 3 (length (environment-symbols e1)))
+  (test "environment only+prefix"  #t (let ((symbs (environment-symbols e2)))
+                                        (or (equal? symbs '(foo:+ foo:-))
+                                            (equal? symbs '(foo:- foo:+))))))
 
 
 ;;======================================================================
@@ -2101,5 +2234,6 @@ a")
 (test "current-jiffy"  #t (exact? (current-jiffy)))
 (test "jiffies-per-second"  #t (exact? (jiffies-per-second)))
 
+(test "R7RS?" 'ok (and (member 'r7rs (features)) 'ok))
 
 (test-section-end)

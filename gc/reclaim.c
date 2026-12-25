@@ -3,7 +3,7 @@
  * Copyright (c) 1991-1996 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1996-1999 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 1999-2004 Hewlett-Packard Development Company, L.P.
- * Copyright (c) 2009-2021 Ivan Maidanski
+ * Copyright (c) 2009-2025 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -249,6 +249,7 @@ STATIC ptr_t GC_reclaim_uninit(struct hblk *hbp, hdr *hhdr, word sz,
     struct obj_kind *ok = &GC_obj_kinds[hhdr->hb_obj_kind];
     int (GC_CALLBACK *disclaim)(void *) = ok->ok_disclaim_proc;
 
+    GC_ASSERT(disclaim != 0);
 #   ifndef THREADS
       GC_ASSERT(sz == hhdr -> hb_sz);
 #   endif
@@ -377,7 +378,7 @@ STATIC void GC_reclaim_small_nonempty_block(struct hblk *hbp, word sz,
 #endif /* ENABLE_DISCLAIM */
 
 /*
- * Restore an unmarked large object or an entirely empty blocks of small objects
+ * Restore an unmarked large object or an entirely empty block of small objects
  * to the heap block free list.
  * Otherwise enqueue the block for later processing
  * by GC_reclaim_small_nonempty_block.
@@ -573,7 +574,8 @@ STATIC void GC_print_block_descr(struct hblk *h,
     }
 
     ps = (struct Print_stats *)raw_ps;
-    ps->total_bytes += (bytes + (HBLKSIZE-1)) & ~(HBLKSIZE-1); /* round up */
+    ps->total_bytes +=
+                (bytes + HBLKSIZE-1) & ~(word)(HBLKSIZE-1); /* round up */
     ps->number_of_blocks++;
 }
 
@@ -664,7 +666,7 @@ GC_INNER void GC_start_reclaim(GC_bool report_if_found)
               }
             }
         } /* otherwise free list objects are marked,    */
-          /* and its safe to leave them                 */
+          /* and it's safe to leave them.               */
         BZERO(rlist, (MAXOBJGRANULES + 1) * sizeof(void *));
       }
 
@@ -831,7 +833,8 @@ STATIC void GC_do_enumerate_reachable_objects(struct hblk *hbp, word ped)
     plim = hbp->hb_body + HBLKSIZE - sz;
   }
   /* Go through all words in block. */
-  for (bit_no = 0; p <= plim; bit_no += MARK_BIT_OFFSET(sz), p += sz) {
+  for (bit_no = 0; (word)p <= (word)plim;
+       bit_no += MARK_BIT_OFFSET(sz), p += sz) {
     if (mark_bit_from_hdr(hhdr, bit_no)) {
       ((struct enumerate_reachable_s *)ped)->proc(p, sz,
                         ((struct enumerate_reachable_s *)ped)->client_data);

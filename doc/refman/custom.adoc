@@ -1,6 +1,6 @@
 //  SPDX-License-Identifier: GFDL-1.3-or-later
 //
-//  Copyright © 2000-2023 Erick Gallesio <eg@stklos.net>
+//  Copyright © 2000-2026 Erick Gallesio <eg@stklos.net>
 //
 //           Author: Erick Gallesio [eg@unice.fr]
 //    Creation date: 26-Nov-2000 18:19 (eg)
@@ -24,6 +24,7 @@ parameters are listed below.
 (((STKLOS_LOAD_SUFFIXES)))
 {{insertdoc 'load-suffixes}}
 {{insertdoc 'load-verbose}}
+{{insertdoc 'includes-use-load-path}}
 {{insertdoc 'thread-handler-error-show}}
 {{insertdoc 'stklos-debug-level}}
 
@@ -66,14 +67,12 @@ of available commands is given below.
 
 - **,backtrace** (or **,bt**): Show the stack when last error occurred
 - **,cd**: Change current directory
-- **,pwd**: Print working directory
-- **,ls**: List directory content
 - **,quit** (or **,q**): Exit STklos
-- **,shell** (or **,!**): Run a shell command
 - **,time** (or **,t** ): Print the time used to run the next expression
 - **,describe** (or **,d**): Describe an object
 - **,expand** (or **,e**): Pretty print the macro expansion of a form
-- **,import** (or  **,i**): Import a library
+- **,import** (or  **,i**): Import a library. If library is a number,
+  the corresponding SRFI is imported (e.g. use ",i 1" to import SRFI-1)
 - **,require-feature** (or **,r**):  Require a feature
 - **,open** (or **,o**): Open file or URL
 - **,browse** (or **,b**): Browse file or URL with the default browser
@@ -82,6 +81,23 @@ of available commands is given below.
 - **,version** (or **,v**): Show version
 - **,help** (or **,?** or **,h*): Show help on REPL command with
     parameter. With a parameter, display the help of this parameter
+
+Furthermore, the **'!'** character can also be used to execute an
+external command using *sh(1)*. For instance,
+
+```scheme
+stklos> !pwd
+/tmp/test
+stklos> !emacs foo.stk &   ;; to launch emacs on file foo.stk
+stklos> (define !pwd 100)
+;; !pwd
+stklos> !pwd               ;; now !pwd overrides pwd(1)
+100
+stklos>
+```
+
+
+
 
 {{insertdoc 'repl-add-command}}
 
@@ -115,4 +131,10 @@ The following parameter objects can be used to customize the REPL:
 
 {{insertdoc 'repl-theme}}
 {{insertdoc 'repl-show-startup-message}}
+{{insertdoc 'repl-flushed-characters}}
 
+==== REPL readline support
+
+{{insertdoc 'readline-set-option!}}
+{{insertdoc 'readline-bind!}}
+{{insertdoc 'readline-startup-hook}}

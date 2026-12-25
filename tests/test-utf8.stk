@@ -1,7 +1,7 @@
 ;;;;                                                    -*- coding utf-8 -*-
 ;;;; test-utf8.stk      -- Test of UTF-8 strings
 ;;;;
-;;;; Copyright © 2011-2022 Erick Gallesio - Polytech'Nice-Sophia <eg@unice.fr>
+;;;; Copyright © 2011-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -89,6 +89,49 @@
         (string-fill! s #\字)
         s))
 
+;; special cases
+(test "chibi.17" "SSA" (string-upcase "ßa"))
+(test "chibi.18" "ßa" (string-downcase "ßa"))
+(test "chibi.19" "ssa" (string-downcase "SSA"))
+(test "chibi.20" "maß" (string-downcase "Maß"))
+(test "chibi.21" "mass" (string-foldcase "Maß"))
+(test "chibi.22" "İ" (string-upcase "İ"))
+(test "chibi.23" "i\x0307;" (string-downcase "İ"))
+(test "chibi.24" "i\x0307;" (string-foldcase "İ"))
+(test "chibi.25" "J̌" (string-upcase "ǰ"))
+(test "chibi.26" "ſ" (string-downcase "ſ"))
+(test "chibi.27" "s" (string-foldcase "ſ"))
+
+;; context-sensitive (final sigma)
+(test "chibi.28" "ΓΛΏΣΣΑ" (string-upcase "γλώσσα"))
+(test "chibi.29" "γλώσσα" (string-downcase "ΓΛΏΣΣΑ"))
+(test "chibi.30" "γλώσσα" (string-foldcase "ΓΛΏΣΣΑ"))
+(test "chibi.31" "ΜΈΛΟΣ" (string-upcase "μέλος"))
+(test "chibi.32" #t (and (member (string-downcase "ΜΈΛΟΣ") '("μέλος" "μέλοσ")) #t))
+(test "chibi.33" "μέλοσ" (string-foldcase "ΜΈΛΟΣ"))
+(test "chibi.34" #t (and (member (string-downcase "ΜΈΛΟΣ ΕΝΌΣ")
+                                 '("μέλος ενός" "μέλοσ ενόσ"))
+                         #t))
+
+
+
+
+(test "chibi.17" "SSA" (string-upcase "ßa"))
+(test "chibi.18" "mass" (string-foldcase "Maß"))
+(test "chibi.19" "i̇" (string-downcase "İ"))
+(test "chibi.20" "i̇" (string-foldcase "İ"))
+(test "chibi.21" "J̌" (string-upcase "ǰ"))
+
+(let ((in (open-input-string (string #\x10F700 #\x10F701 #\x10F702))))
+  (let* ((c0 (peek-char in))
+         (c1 (read-char in))
+         (c2 (read-char in))
+         (c3 (read-char in)))
+    (test "chibi.22" #\x10F700 c0)
+    (test "chibi.23" #\x10F700 c1)
+    (test "chibi.24" #\x10F701 c2)
+    (test "chibi.25" #\x10F702 c3)))
+
 ;; Following tests come from
 ;;http://www.smyles.com/projects/r6gambit/darcs/test/r6rs/unicode.sls
 
@@ -168,9 +211,9 @@
 (test "gambit.G2" "hi" (string-foldcase "HI"))
 (test "gambit.63" "hi" (string-foldcase "hi"))
 
-#; (test "gambit.64" "STRASSE" (string-upcase "Stra\xDF;e"))    ;; not R7
+(test "gambit.64" "STRASSE" (string-upcase "Stra\xDF;e"))
 (test "gambit.65" "stra\xDF;e" (string-downcase "Stra\xDF;e"))
-#;(test "gambit.66" "strasse" (string-foldcase "Stra\xDF;e"))   ;; not R7
+(test "gambit.66" "strasse" (string-foldcase "Stra\xDF;e"))
 (test "gambit.67" "strasse" (string-downcase "STRASSE"))
 
 (unless *is-C?*
@@ -178,12 +221,12 @@
 
 (test "gambit.69" "\x39E;\x391;\x39F;\x3A3;"
       (string-upcase "\x39E;\x391;\x39F;\x3A3;"))
-#;(test "gambit.70"  "\x3BE;\x3B1;\x3BF;\x3C2;"                 ;; not R7
+(test "gambit.70"  "\x3BE;\x3B1;\x3BF;\x3C2;"
       (string-downcase "\x39E;\x391;\x39F;\x3A3;"))
-#;(test "gambit.71" "\x3BE;\x3B1;\x3BF;\x3C3;\x3C2;"            ;; not R7
+(test "gambit.71" "\x3BE;\x3B1;\x3BF;\x3C3;\x3C2;"
       (string-downcase "\x39E;\x391;\x39F;\x3A3;\x3A3;"))
-#;(test "gambit.72" "\x3BE;\x3B1;\x3BF;\x3C2; \x3C3;"
-      (string-downcase "\x39E;\x391;\x39F;\x3A3; \x3A3;"))      ;; not R7
+(test "gambit.72" "\x3BE;\x3B1;\x3BF;\x3C2; \x3C3;"
+      (string-downcase "\x39E;\x391;\x39F;\x3A3; \x3A3;"))
 (unless *is-C?*
   (test "gambit.73" "\x3BE;\x3B1;\x3BF;\x3C3;"
         (string-foldcase "\x39E;\x391;\x39F;\x3A3;"))
@@ -193,6 +236,8 @@
         (string-upcase "\x3BE;\x3B1;\x3BF;\x3C2;"))
 )
 
+
+(import (only SCHEME string-titlecase)) ;; which was broken before
 
 (test "gambit.76" "Knock Knock" (string-titlecase "kNock KNoCK"))
 #;(test "gambit.77" "Who's There?"                      ;; not clear
@@ -216,9 +261,9 @@
 (test "gambit.92"  #f (string-ci>? "Z" "z"))
 (test "gambit.93"  #t (string-ci=? "z" "Z"))
 (test "gambit.94"  #f (string-ci=? "z" "a"))
-#;(test "gambit.95"  #t (string-ci=? "Stra\xDF;e" "Strasse"))           ;; Not R7
-#;(test "gambit.96"  #t (string-ci=? "Stra\xDF;e" "STRASSE"))           ;; Not R7
-#;(test "gambit.97"  #t (string-ci=? "\x39E;\x391;\x39F;\x3A3;"         ;; Not R7
+(test "gambit.95"  #t (string-ci=? "Stra\xDF;e" "Strasse"))
+(test "gambit.96"  #t (string-ci=? "Stra\xDF;e" "STRASSE"))
+(test "gambit.97"  #t (string-ci=? "\x39E;\x391;\x39F;\x3A3;"
                                    "\x3BE;\x3B1;\x3BF;\x3C2;"))
 (unless *is-C?*
   (test "gambit.98"  #t (string-ci=? "\x39E;\x391;\x39F;\x3A3;"
@@ -328,6 +373,125 @@
   (test "list->string / string->list unicode range (high)"
         '()
         fail))
+
+;; ----------------------------------------------------------------------
+;;
+
+(test "string-titlecase.1" "Un Été 42." (string-titlecase "un été 42."))
+(let ((str "abc DEF gHI.abc"))
+  (test "string-titlecase.2" "Abc Def Ghi.Abc"
+        (string-titlecase str))
+  (test "string-titlecase.3" "Abc Def Ghi.Abc"
+        (string-titlecase (string-upcase str)))
+  (test "string-titlecase.4" "Abc Def Ghi.Abc"
+        (string-titlecase (string-downcase str))))
+
+(test "string-titlecase.5" "Abc123Def" (string-titlecase "abc123def"))
+(test "string-titlecase.6" "Abc 123Def" (string-titlecase "abc 123def"))
+
+
+(let ((str "abcde fghi jklmno pqrstu vwxyz"))
+  (test "string-titlecase.7"
+        "Hi Jklmno Pqrstu Vwxyz"
+        (string-titlecase str 8))
+  (test "string-titlecase.8"
+        "Hi Jklmn"
+        (string-titlecase str 8 16))
+  (test/error "string-titlecase.9"
+              (string-titlecase! str)))
+
+(let ((str (string-copy "abcde fghi jklmno pqrstu vwxyz")))
+  (test "string-titlecase.7"
+        "abcde fgHi Jklmno Pqrstu Vwxyz"
+        (string-titlecase! str 8))
+  (test "string-titlecase.8"
+        "abcde fgHi Jklmno Pqrstu Vwxyz"
+        (string-titlecase! str 8 16)))
+
+
+;; ----------------------------------------------------------------------
+;; Tests after re-implementing the UTF8 tables
+
+
+;; Roman 8 #\Ⅷ is both a letter and a number
+;; However except Chez Scheme, which consider it as numeric and
+;; alphabetic, all other Schemes seems to differenciate them
+;; R7Rs seems to restrict numerics to "Nd" category only.
+;; Moreover, we'll have problem with (digit-value #\Ⅻ) since
+;; it should return 12 (Note: chez does not have digit-value)
+
+(test "Roman numeral.1"
+      '(#t #f #f)
+      (let ((x #\x2167)) ;; Roman 8 #\Ⅷ
+        (list (char-alphabetic? x)
+              (char-numeric? x)
+              (digit-value x))))
+
+(test "Fraction.1"
+        '(#f #f #f)
+        (let ((x #\x2154)) ;; Two third  #\⅔)
+          (list (char-alphabetic? x)
+                (char-numeric? x)
+                (digit-value x))))
+
+(test "Rounded digit.1"
+        '(#f #f #f)
+        (let ((x #\x2460)) ;; the rounded 1 #\①
+          (list (char-alphabetic? x)
+                (char-numeric? x)
+                (digit-value x))))
+
+(test "Superscript"
+      '(#f #f #f)
+      (let ((x #\xb2))  ;; superscript 2
+        (list (char-alphabetic? x)
+              (char-numeric? x)
+              (digit-value x))))
+
+(test "FEMININE ORDINAL INDICATOR  (Lo)"
+      #t
+      (char-alphabetic? #\xaa))
+;; --------------------
+(let* ((ffi #\xfb03)  ;; The ligature ffi (1 char) which folds to ffi
+       (str (string-append "ab" (make-string 5 ffi) "cd")))
+  (test "growing foldcase.1"
+        "abffiffiffiffifficd"
+        (string-foldcase str))
+  (test "growing foldcase.2"
+        "bffiffi"
+        (string-foldcase str 1 4))
+  (test "growing foldcase!.1"
+        "abffiffiffiffifficd"
+        (let ((cp (string-copy str)))
+          (string-foldcase! cp)
+          cp))
+  (test "growing foldcase!.2"
+        "abffiffi\xfb03;\xfb03;\xfb03;cd"
+        (let ((cp (string-copy str)))
+          (string-foldcase! cp 1 4)
+          cp)))
+
+(let* ((ffi #\xfb03)  ;; The ligature ffi (1 char) which ups to ffi
+       (str (string-append "ab" (make-string 5 ffi) "cd")))
+  (test "growing upcase.1"
+        "ABFFIFFIFFIFFIFFICD"
+        (string-upcase str))
+  (test "growing upcase.2"
+        "BFFIFFI"
+        (string-upcase str 1 4))
+  (test "growing upcase!.1"
+        "ABFFIFFIFFIFFIFFICD"
+        (let ((cp (string-copy str)))
+          (string-upcase! cp)
+          cp))
+  (test "growing upcase!.2"
+        "aBFFIFFI\xfb03;\xfb03;\xfb03;cd"
+        (let ((cp (string-copy str)))
+          (string-upcase! cp 1 4)
+          cp)))
+
+
+
 
 
 ;;------------------------------------------------------------------

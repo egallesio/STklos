@@ -12,11 +12,9 @@
  */
 
 /*
- * The MS Windows specific part of de.
+ * The Windows specific part of de.
  * This started as the generic Windows application template
  * but significant parts didn't survive to the final version.
- *
- * This was written by a nonexpert windows programmer.
  */
 #if defined(__BORLANDC__) || defined(__CYGWIN__) || defined(__MINGW32__) \
     || defined(__NT__) || defined(_WIN32) || defined(WIN32)
@@ -26,6 +24,8 @@
 #endif
 #define NOSERVICE
 #include <windows.h>
+
+#include <ctype.h>
 
 #include "gc.h"
 #include "cord.h"
@@ -317,7 +317,7 @@ LRESULT CALLBACK WndProc (HWND hwnd_arg, UINT message,
                    CORD raw_line = retrieve_screen_line(i);
                    size_t len = CORD_len(raw_line);
                    char * text = CORD_to_char_star(raw_line);
-                                /* May contain embedded NULLs   */
+                                /* May contain embedded NUL characters. */
                    char * plain = plain_chars(text, len);
                    char * blanks = CORD_to_char_star(CORD_chars(' ',
                                                                 COLS - len));

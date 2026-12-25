@@ -74,6 +74,7 @@ implemented in latest version is available at https://stklos.net/srfi.html):
     - SRFI-96: SLIB Prerequisites
     - SRFI-98: Interface to access environment variables
     - SRFI-100: define-lambda-object
+    - SRFI-101: Purely Functional Random-Access Pairs and Lists
     - SRFI-111: Boxes
     - SRFI-112: Environment Inquiry
     - SRFI-113: Sets and Bags
@@ -131,13 +132,26 @@ implemented in latest version is available at https://stklos.net/srfi.html):
     - SRFI-222: Compound objects
     - SRFI-223: Generalized binary search procedures
     - SRFI-224: Integer Mappings
+    - SRFI-225: Dictionaries
     - SRFI-227: Optional Arguments
     - SRFI-228: A further comparator library
     - SRFI-229: Tagged Procedures
     - SRFI-230: Atomic Operations
     - SRFI-232: Flexible Curried Procedures
     - SRFI-233: INI files
+    - SRFI-234: Topological sorting
     - SRFI-235: Combinators
     - SRFI-236: Evaluating expressions in an unspecified order
     - SRFI-238: Codesets
+    - SRFI-239: Destructuring lists
     - SRFI-244: Multiple-value definitions
+    - SRFI-253: Data (Type-)Checking
+    - SRFI-258: Uninterned symbols
+    - SRFI-260: Generated symbols
+    - SRFI-261: Portable SRFI Library Reference
+    - SRFI-264: String Syntax for Scheme Regular Expressions
+    - SRFI-267: Raw String Syntax
+    - SRFI-273: Extensions to Data (Type-)Checking
+    - SRFI-274: Extended List Conversion Procedures
+    - SRFI-277: Cyclic ports
+    - SRFI-282: Additional R7RS (Type) Predicates

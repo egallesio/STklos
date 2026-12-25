@@ -2,7 +2,7 @@
 ;;;;
 ;;;; refman-lib.stk         -- Library for Reference Manual documentation
 ;;;;
-;;;; Copyright © 2022-2023 Erick Gallesio <eg@stklos.net>
+;;;; Copyright © 2022-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -29,7 +29,7 @@
 ;;;
 ;;; SRFIs
 ;;;
-(load "../../lib/srfis.stk")
+(load "../../etc/srfis.stk")
 
 (define (make-srfi-url n)
   (format "http://srfi.schemers.org/srfi-~A/srfi-~A.html" n n))
@@ -54,11 +54,11 @@
       (error "link-srfi: SRFI ~S not in database!!" n))
     (%srfi-title info)))
 
-(define (srfi-file n)
+(define (srfi-embedded? n)
   (let ((info (find-srfi n)))
     (unless info
       (error "link-srfi: SRFI ~S not in database!!" n))
-    (%srfi-file info)))
+    (%srfi-embedded info)))
 
 (define (srfi-subsection n)
   (let ((infos (find-srfi n)))

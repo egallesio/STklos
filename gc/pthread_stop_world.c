@@ -4,7 +4,7 @@
  * Copyright (c) 1998 by Fergus Henderson.  All rights reserved.
  * Copyright (c) 2000-2009 by Hewlett-Packard Development Company.
  * All rights reserved.
- * Copyright (c) 2008-2020 Ivan Maidanski
+ * Copyright (c) 2008-2024 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -81,7 +81,9 @@
 
 #ifdef DEBUG_THREADS
 # ifndef NSIG
-#   if defined(MAXSIG)
+#   ifdef CPPCHECK
+#     define NSIG 32
+#   elif defined(MAXSIG)
 #     define NSIG (MAXSIG+1)
 #   elif defined(_NSIG)
 #     define NSIG _NSIG
@@ -90,7 +92,7 @@
 #   else
 #     error define NSIG
 #   endif
-# endif /* NSIG */
+# endif /* !NSIG */
 
   void GC_print_sig_mask(void)
   {
@@ -168,9 +170,9 @@ STATIC volatile AO_t GC_world_is_stopped = FALSE;
 # if defined(GC_HPUX_THREADS) || defined(GC_OSF1_THREADS) \
      || defined(GC_NETBSD_THREADS) || defined(GC_USESIGRT_SIGNALS)
 #   if defined(_SIGRTMIN) && !defined(CPPCHECK)
-#     define SIG_THR_RESTART _SIGRTMIN + 5
+#     define SIG_THR_RESTART (_SIGRTMIN + 5)
 #   else
-#     define SIG_THR_RESTART SIGRTMIN + 5
+#     define SIG_THR_RESTART (SIGRTMIN + 5)
 #   endif
 # elif defined(GC_FREEBSD_THREADS) && defined(__GLIBC__)
 #   define SIG_THR_RESTART (32+5)
@@ -337,7 +339,7 @@ STATIC void GC_suspend_handler_inner(ptr_t dummy GC_ATTR_UNUSED,
 # endif
   AO_t my_stop_count = ao_load_acquire_async(&GC_stop_count);
                         /* After the barrier, this thread should see    */
-                        /* the actual content of GC_threads.            */
+                        /* the actual contents of GC_threads.           */
 
   DISABLE_CANCEL(cancel_state);
       /* pthread_setcancelstate is not defined to be async-signal-safe. */
@@ -349,13 +351,18 @@ STATIC void GC_suspend_handler_inner(ptr_t dummy GC_ATTR_UNUSED,
       /* cancellation point is inherently a problem, unless there is    */
       /* some way to disable cancellation in the handler.               */
 # ifdef DEBUG_THREADS
-    GC_log_printf("Suspending %p\n", (void *)self);
+    GC_log_printf("Suspending %p\n", (void *)(word)self);
 # endif
   GC_ASSERT(((word)my_stop_count & THREAD_RESTARTED) == 0);
 
   me = GC_lookup_thread_async(self);
 
 # ifdef GC_ENABLE_SUSPEND_THREAD
+#   if defined(__GNUC__) && !defined(__clang__)
+      /* Workaround "writing 8 bytes into a region of size 0" bogus */
+      /* gcc warning (produced by gcc-12.2.0/aarch64, at least).    */
+      if (NULL == me) ABORT("Lookup self failed");
+#   endif
     suspend_cnt = (word)ao_load_async(&(me -> stop_info.ext_suspend_cnt));
 # endif
   if (((word)me->stop_info.last_stop_count & ~(word)THREAD_RESTARTED)
@@ -408,7 +415,7 @@ STATIC void GC_suspend_handler_inner(ptr_t dummy GC_ATTR_UNUSED,
           );
 
 # ifdef DEBUG_THREADS
-    GC_log_printf("Continuing %p\n", (void *)self);
+    GC_log_printf("Continuing %p\n", (void *)(word)self);
 # endif
 # ifdef E2K
     GC_ASSERT(me -> backing_store_end == bs_lo);
@@ -513,10 +520,11 @@ static void resend_lost_signals_retry(int n_live_threads,
 {
 # if defined(HAVE_CLOCK_GETTIME) && !defined(DONT_TIMEDWAIT_ACK_SEM)
 #   define TIMEOUT_BEFORE_RESEND 10000 /* us */
-    int i;
     struct timespec ts;
 
     if (n_live_threads > 0 && clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+      int i;
+
       TS_NSEC_ADD(ts, TIMEOUT_BEFORE_RESEND * 1000);
       /* First, try to wait for the semaphore with some timeout.            */
       /* On failure, fallback to WAIT_UNIT pause and resend of the signal.  */
@@ -534,7 +542,7 @@ static void resend_lost_signals_retry(int n_live_threads,
 
 STATIC void GC_restart_handler(int sig)
 {
-# if defined(DEBUG_THREADS)
+# ifdef DEBUG_THREADS
     int old_errno = errno;      /* Preserve errno value.        */
 # endif
 
@@ -549,7 +557,8 @@ STATIC void GC_restart_handler(int sig)
   ** will thus not interrupt the sigsuspend() above.
   */
 # ifdef DEBUG_THREADS
-    GC_log_printf("In GC_restart_handler for %p\n", (void *)pthread_self());
+    GC_log_printf("In GC_restart_handler for %p\n",
+                  (void *)(word)pthread_self());
     errno = old_errno;
 # endif
 }
@@ -618,7 +627,7 @@ STATIC void GC_restart_handler(int sig)
       GC_ASSERT((suspend_cnt & 1) != 0);
       DISABLE_CANCEL(cancel_state);
 #     ifdef DEBUG_THREADS
-        GC_log_printf("Suspend self: %p\n", (void *)(me -> id));
+        GC_log_printf("Suspend self: %p\n", (void *)(word)(me -> id));
 #     endif
       while ((word)ao_load_acquire_async(&(me -> stop_info.ext_suspend_cnt))
              == suspend_cnt) {
@@ -626,7 +635,7 @@ STATIC void GC_restart_handler(int sig)
         GC_brief_async_signal_safe_sleep();
       }
 #     ifdef DEBUG_THREADS
-        GC_log_printf("Resume self: %p\n", (void *)(me -> id));
+        GC_log_printf("Resume self: %p\n", (void *)(word)(me -> id));
 #     endif
       RESTORE_CANCEL(cancel_state);
     }
@@ -772,7 +781,8 @@ GC_INNER void GC_push_all_stacks(void)
     size_t nthreads = 0;
     int i;
     GC_thread p;
-    ptr_t lo, hi;
+    ptr_t lo; /* stack top (sp) */
+    ptr_t hi; /* bottom */
 #   if defined(E2K) || defined(IA64)
       /* We also need to scan the register backing store.   */
       ptr_t bs_lo, bs_hi;
@@ -787,7 +797,7 @@ GC_INNER void GC_push_all_stacks(void)
     if (!EXPECT(GC_thr_initialized, TRUE))
       GC_thr_init();
 #   ifdef DEBUG_THREADS
-      GC_log_printf("Pushing stacks from thread %p\n", (void *)self);
+      GC_log_printf("Pushing stacks from thread %p\n", (void *)(word)self);
 #   endif
     for (i = 0; i < THREAD_TABLE_SZ; i++) {
       for (p = GC_threads[i]; p != 0; p = p -> next) {
@@ -842,16 +852,28 @@ GC_INNER void GC_push_all_stacks(void)
 #           endif
         }
 #       ifdef DEBUG_THREADS
-          GC_log_printf("Stack for thread %p is [%p,%p)\n",
-                        (void *)p->id, (void *)lo, (void *)hi);
+#         ifdef STACK_GROWS_UP
+            GC_log_printf("Stack for thread %p is (%p,%p]\n",
+                          (void *)(word)(p -> id), (void *)hi, (void *)lo);
+#         else
+            GC_log_printf("Stack for thread %p is [%p,%p)\n",
+                          (void *)(word)(p -> id), (void *)lo, (void *)hi);
+#         endif
 #       endif
         if (0 == lo) ABORT("GC_push_all_stacks: sp not set!");
         if (p->altstack != NULL && (word)p->altstack <= (word)lo
             && (word)lo <= (word)p->altstack + p->altstack_size) {
-          hi = p->altstack + p->altstack_size;
+#         ifdef STACK_GROWS_UP
+            hi = p->altstack;
+#         else
+            hi = p->altstack + p->altstack_size;
+#         endif
           /* FIXME: Need to scan the normal stack too, but how ? */
-          /* FIXME: Assume stack grows down */
         }
+#       ifdef STACKPTR_CORRECTOR_AVAILABLE
+          if (GC_sp_corrector != 0)
+            GC_sp_corrector((void **)&lo, (void *)(word)(p -> id));
+#       endif
         GC_push_all_stack_sections(lo, hi, traced_stack_sect);
 #       ifdef STACK_GROWS_UP
           total_size += lo - hi;
@@ -860,8 +882,8 @@ GC_INNER void GC_push_all_stacks(void)
 #       endif
 #       ifdef NACL
           /* Push reg_storage as roots, this will cover the reg context. */
-          GC_push_all_stack((ptr_t)p -> stop_info.reg_storage,
-              (ptr_t)(p -> stop_info.reg_storage + NACL_GC_REG_STORAGE_SIZE));
+          GC_push_all_stack(p -> stop_info.reg_storage,
+              p -> stop_info.reg_storage + NACL_GC_REG_STORAGE_SIZE);
           total_size += NACL_GC_REG_STORAGE_SIZE * sizeof(ptr_t);
 #       endif
 #       ifdef E2K
@@ -875,7 +897,8 @@ GC_INNER void GC_push_all_stacks(void)
 #       if defined(E2K) || defined(IA64)
 #         ifdef DEBUG_THREADS
             GC_log_printf("Reg stack for thread %p is [%p,%p)\n",
-                          (void *)p->id, (void *)bs_lo, (void *)bs_hi);
+                          (void *)(word)(p -> id),
+                          (void *)bs_lo, (void *)bs_hi);
 #         endif
           GC_ASSERT(bs_lo != NULL && bs_hi != NULL);
           /* FIXME: This (if p->id==self) may add an unbounded number of */
@@ -932,7 +955,8 @@ STATIC int GC_suspend_all(void)
               n_live_threads++;
 #           endif
 #           ifdef DEBUG_THREADS
-              GC_log_printf("Sending suspend signal to %p\n", (void *)p->id);
+              GC_log_printf("Sending suspend signal to %p\n",
+                            (void *)(word)p->id);
 #           endif
 
 #           ifdef GC_OPENBSD_UTHREADS
@@ -1038,7 +1062,8 @@ GC_INNER void GC_stop_world(void)
 # ifdef DEBUG_THREADS
     GC_stopping_thread = pthread_self();
     GC_stopping_pid = getpid();
-    GC_log_printf("Stopping the world from %p\n", (void *)GC_stopping_thread);
+    GC_log_printf("Stopping the world from %p\n",
+                  (void *)(word)GC_stopping_thread);
 # endif
 
   /* Make sure all free list construction has stopped before we start.  */
@@ -1081,7 +1106,7 @@ GC_INNER void GC_stop_world(void)
       GC_release_mark_lock();
 # endif
 # ifdef DEBUG_THREADS
-    GC_log_printf("World stopped from %p\n", (void *)pthread_self());
+    GC_log_printf("World stopped from %p\n", (void *)(word)pthread_self());
     GC_stopping_thread = 0;
 # endif
 }
@@ -1241,6 +1266,10 @@ GC_INNER void GC_stop_world(void)
 
 #else /* !NACL */
 
+# ifndef GC_OPENBSD_UTHREADS
+    static GC_bool in_resend_restart_signals;
+# endif
+
   /* Restart all threads that were suspended by the collector.  */
   /* Return the number of restart signals that were sent.       */
   STATIC int GC_restart_all(void)
@@ -1264,18 +1293,36 @@ GC_INNER void GC_stop_world(void)
 #           endif
             if (GC_retry_signals
                 && AO_load(&p->stop_info.last_stop_count)
-                    == (AO_t)((word)GC_stop_count | THREAD_RESTARTED))
-              continue; /* The thread has been restarted. */
+                    == (AO_t)((word)GC_stop_count | THREAD_RESTARTED)) {
+              /* The thread has been restarted.   */
+              if (!in_resend_restart_signals) {
+                /* Some user signal (which we do not block, e.g. SIGQUIT) */
+                /* has already restarted the thread, but nonetheless we   */
+                /* need to count the thread in n_live_threads, so that    */
+                /* to decrement the semaphore's value proper amount of    */
+                /* times.  (We are also sending the restart signal to the */
+                /* thread, it is not needed actually but does not hurt.)  */
+              } else {
+                continue;
+                /* FIXME: Still, an extremely low chance exists that the  */
+                /* user signal restarts the thread after the restart      */
+                /* signal has been lost (causing sem_timedwait() to fail) */
+                /* while retrying, causing finally a mismatch between     */
+                /* GC_suspend_ack_sem and n_live_threads.                 */
+              }
+            }
             n_live_threads++;
 #         endif
 #         ifdef DEBUG_THREADS
-            GC_log_printf("Sending restart signal to %p\n", (void *)p->id);
+            GC_log_printf("Sending restart signal to %p\n",
+                          (void *)(word)p->id);
 #         endif
 #         ifdef GC_OPENBSD_UTHREADS
             if (pthread_resume_np(p -> id) != 0)
               ABORT("pthread_resume_np failed");
             if (GC_on_thread_event)
-              GC_on_thread_event(GC_EVENT_THREAD_UNSUSPENDED, (void *)p->id);
+              GC_on_thread_event(GC_EVENT_THREAD_UNSUSPENDED,
+                                 (void *)(word)p->id);
 #         else
             result = raise_signal(p, GC_sig_thr_restart);
             switch(result) {
@@ -1316,13 +1363,16 @@ GC_INNER void GC_start_world(void)
                     /* The updated value should now be visible to the   */
                     /* signal handler (note that pthread_kill is not on */
                     /* the list of functions which synchronize memory). */
+      GC_ASSERT(!in_resend_restart_signals);
 #   endif
     n_live_threads = GC_restart_all();
 #   ifdef GC_OPENBSD_UTHREADS
       (void)n_live_threads;
 #   else
       if (GC_retry_signals) {
+        in_resend_restart_signals = TRUE;
         resend_lost_signals_retry(n_live_threads, GC_restart_all);
+        in_resend_restart_signals = FALSE;
       } /* else */
 #     ifdef GC_NETBSD_THREADS_WORKAROUND
         else {

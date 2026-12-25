@@ -3,7 +3,7 @@
 ;;;; update-srfi-list.stk         -- Utility to manage the list of SRFIs
 ;;;;                                 in various places.
 ;;;;
-;;;; Copyright © 2020-2021 Erick Gallesio - I3S-CNRS/Polytech Nice-Sophia <eg@unice.fr>
+;;;; Copyright © 2020-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -51,35 +51,48 @@
 ;; Print the SRFI list in an internal format to be used by STklos
 ;; implementation
 ;;
-(define (build-srfi-features)
-  (define (process-database db)
-    (let Loop ((db  db)
-               (res '()))
-      (if (null? db)
-          (reverse res)
-          (let* ((srfi (%description->srfi (car db)))
-                 (names (%srfi-names srfi))
-                 (file  (%srfi-file srfi)))
-            (Loop (cdr db)
-                  `(,@(map (lambda (n)
-                             (if file (cons n file) n))
-                           (reverse names))
-                    ,@res))))))
-  (append (process-database *srfi-database*)
-          *srfi-shortcuts*))
-
 (define (list-srfis-as-internal)
-  (printf ";;;; Generated file. *** DO NOT EDIT ***\n")
-  (printf "(define %srfi-feature-list '(\n")
-  (for-each (lambda(x) (printf "    ~S\n" x))
-            (build-srfi-features))
-  (printf "))\n;;; ***EOF***\n"))
+  ;; build the list of srfi files as a list of the form
+  ;;      ( (srfi-1 . 1)
+  ;;        (lists  . 1)
+  ;;        (srfi-2 . 2)
+  ;;        ...)
+  (let ((lst (let Loop ((lst *srfi-database*)
+                        (srfis '())
+                        (aliases '()))
+               (if (null?  lst)
+                   ;; Return the list of srfis followed by the sorted list of aliases
+                   (append (reverse srfis)
+                           (sort aliases
+                                 (lambda (x y)
+                                   (string-ci<? (symbol->string (car x))
+                                                (symbol->string (car y))))))
+                   ;; Process an item of the database
+                   (let* ((descr  (%description->srfi (car lst)))
+                          (names  (%srfi-names descr))
+                          (number (%srfi-number descr)))
+                     (Loop (cdr lst)
+                           (cons `(,(car names) . ,number) srfis)
+                           (if (null? (cdr names))
+                               ;; No alias for this SRFI
+                               aliases
+                               ;; Add the alias to the list
+                               (cons `(,(cadr names) . ,number) aliases))))))))
 
+    (printf ";;;; Generated file. *** DO NOT EDIT ***\n")
+    ;; Generate the list of features
+    (printf "(define %srfi-feature-list '(\n")
+    (for-each (lambda(x) (printf "  ~S\n" x)) lst)
+    (printf "))\n\n\n")
+
+    (printf "(define %srfis-in-srfi '(\n")
+    (for-each (lambda(x) (printf "  ~S\n" x)) *internal-srfi*)
+    (printf "))\n;;; ***EOF***\n")))
 
 (define (main args)
   (let ((mode 'text))
     (parse-arguments args
-       "Usage: update-srfi-list [options]"
+       "Usage: ~P [options]"
        "Display the list of supported SRFIs"
        ""
        (("markdown" :alternate "m"  :help "display a markdown list")
@@ -87,7 +100,12 @@
        (("text" :alternate "t"  :help "display a text list")
         (set! mode 'text))
        (("internal" :alternate "i"  :help "display list in intenal format")
-        (set! mode 'internal)))
+        (set! mode 'internal))
+       (else
+        (when option-error
+          (eprintf "~A: ~A~%" program-name option-error)
+          (arg-usage (current-error-port))
+          (exit 1))))
 
     (case mode
       ((markdown) (list-srfis-as-markdown))

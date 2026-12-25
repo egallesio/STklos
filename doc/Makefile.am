@@ -1,6 +1,6 @@
 # Makefile.am for STklos documentation
 #
-# Copyright © 1999-2023 Erick Gallesio <eg@stklos.net>
+# Copyright © 1999-2025 Erick Gallesio <eg@stklos.net>
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -73,10 +73,11 @@ $(DOCDB): $(OTHERDB)
 # Documentation
 #
 clean:
-	/bin/rm -f $(ALLDB)  stklos*.1 *~
+	rm -f $(ALLDB)  stklos*.1 *~
 
 distclean: clean
-	/bin/rm -f Makefile
+	for d in $(SUBDOCS); do (rm -f $$d/Makefile); done
+	rm -f Makefile
 
 uninstall-hook:
 	rmdir $(docpdfdir) $(docimgdir) $(dochtmldir) $(doclocation) || true

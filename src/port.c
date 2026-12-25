@@ -1,7 +1,7 @@
 /*
  *  p o r t . c                 -- ports implementation
  *
- * Copyright © 1993-2024 Erick Gallesio <eg@stklos.net>
+ * Copyright © 1993-2026 Erick Gallesio <eg@stklos.net>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -22,11 +22,10 @@
  *    Creation date: 17-Feb-1993 12:27
  *
  */
-
-#include <ctype.h>
 #include "stklos.h"
 #include "vm.h"
 
+#include <ctype.h>
 
 #define INITIAL_LINE_SIZE 256           /* Initial size for readline */
 
@@ -260,6 +259,15 @@ static SCM STk_set_current_error_port(SCM port)
 doc>
  */
 /*
+<doc EXT read-ci
+ * (read-ci)
+ * (read-ci port)
+ *
+ * |Read-ci| result is identical to |read| except that symbols are always
+ * read as case insensitive.
+doc>
+*/
+/*
 <doc EXT read-with-shared-structure
  * (read-with-shared-structure)
  * (read-with-shared-structure  port)
@@ -289,6 +297,12 @@ DEFINE_PRIMITIVE("read", scheme_read, subr01, (SCM port))
 {
   port = verify_port(port, PORT_READ | PORT_TEXTUAL);
   return STk_read(port, PORT_CASE_SENSITIVEP(port));
+}
+
+DEFINE_PRIMITIVE("read-ci", scheme_read_ci, subr01, (SCM port))
+{
+  port = verify_port(port, PORT_READ | PORT_TEXTUAL);
+  return STk_read(port, 0);
 }
 
 
@@ -639,7 +653,7 @@ DEFINE_PRIMITIVE("write", write, subr12, (SCM expr, SCM port))
  * main difference with the |write| procedure is that |write*|
  * handles data structures with cycles. Circular structure written by
  * this procedure use the `"{{sharp}}n="`)) and  `"{{sharp}}n{{sharp}}"`))
- * notations (see <<_other_notations>>).
+ * notations (see _<<doc_other_notations>>_).
  *
  * NOTE: This function is also called |write*|.
  * The name |write*| was the name used by {{stklos}} for
@@ -1166,6 +1180,16 @@ Incorrect_format_width:
  *    (format "~a ~? ~a" 'a "~s" '(new) 'test)
  *                                 => "a new test"
  * @end lisp
+ * The following code illustrates the case in which |port| is an output
+ * port:
+ * @lisp
+ * (let ((out (open-output-file "output.txt")))
+ *   (format out "This goes to the file: ~x~%" 251))
+ * @end lisp
+ * After the code is executed, the file |output.txt| will contain the line
+ * "|This goes to the file: fb|".
+ *
+ * Finally, |(pp (format #f "~h"))| will print some quick help for |format|.
  *
  * NOTE: The second form of |format| is compliant with {{link-srfi 28}}.
  * That is, when |port| is omitted, the output is returned as a string as if
@@ -1665,6 +1689,49 @@ DEFINE_PRIMITIVE("port-close-hook", port_close_hook, subr1, (SCM port))
 }
 
 
+/*
+ * Port case sensitivity accesoors
+ */
+DEFINE_PRIMITIVE("%port-case-sensitive", port_cs, subr1, (SCM port))
+{
+  if (!PORTP(port)) STk_error_bad_port(port);
+  return MAKE_BOOLEAN(PORT_CASE_SENSITIVEP(port));
+}
+
+
+DEFINE_PRIMITIVE("%port-case-sensitive-set!", port_cs_set, subr2, (SCM port,SCM val))
+{
+  if (!PORTP(port)) STk_error_bad_port(port);
+
+  if (val != STk_false)
+    PORT_FLAGS(port) |= PORT_CASE_SENSITIVE;
+  else
+    PORT_FLAGS(port) &= ~PORT_CASE_SENSITIVE;
+  return STk_void;
+}
+
+/*
+ * Parameter object %current-load-file-and-port
+ */
+
+static SCM current_file_and_port = STk_false;
+
+SCM STk_current_load_file_and_port(void)
+{
+  return current_file_and_port;
+}
+
+
+SCM STk_set_current_load_file_and_port(SCM info)
+{
+  if (info != STk_false && !(CONSP(info) && STRINGP(CAR(info)) && PORTP(CDR(info))))
+    STk_error("bad loading information ~S", info);
+
+  current_file_and_port = info;
+  return STk_void;
+}
+
+
 /*===========================================================================*\
  *
  * Initializations
@@ -1739,7 +1806,13 @@ int STk_init_port(void)
   STk_make_C_parameter2("current-error-port", STk_current_error_port,
                         STk_set_current_error_port, STk_STklos_module);
 
+  STk_make_C_parameter2("%current-loading-file-and-port",
+                        STk_current_load_file_and_port,
+                        STk_set_current_load_file_and_port,
+                        STk_STklos_module);
+
   ADD_PRIMITIVE(scheme_read);
+  ADD_PRIMITIVE(scheme_read_ci);
   ADD_PRIMITIVE(scheme_read_cst);
   ADD_PRIMITIVE(read_char);
   ADD_PRIMITIVE(read_bytes);
@@ -1785,6 +1858,9 @@ int STk_init_port(void)
   ADD_PRIMITIVE(port_rewind);
   ADD_PRIMITIVE(port_close_hook);
   ADD_PRIMITIVE(port_close_hook_set);
+
+  ADD_PRIMITIVE(port_cs);
+  ADD_PRIMITIVE(port_cs_set);
 
   return STk_init_fport() &&
          STk_init_sport() &&

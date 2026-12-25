@@ -1,7 +1,7 @@
 /*                                                      -*- coding: utf-8 -*-
  * m i s c . c          -- Misc. functions
  *
- * Copyright © 2000-2024 Erick Gallesio <eg@stklos.net>
+ * Copyright © 2000-2026 Erick Gallesio <eg@stklos.net>
  *
  *
  * This program is free software; you can redistribute it and/or modify
@@ -23,10 +23,11 @@
  *    Creation date:  9-Jan-2000 12:50 (eg)
  */
 
-#include <limits.h>
 #include "stklos.h"
-#include "gnu-getopt.h"
 #include "git-info.h"
+#include "vm.h"
+#include <limits.h>
+#include <getopt.h>
 
 #ifdef STK_DEBUG
   #ifdef HAVE_BACKTRACE
@@ -35,6 +36,7 @@
 
 int STk_interactive_debug = 0;
 #endif
+
 
 int STk_count_allocations = 0;         /* Set it to 1 to have GC accouniting */
 
@@ -57,39 +59,98 @@ char *STk_strdup(const char *s)
   return res;
 }
 
+/*
+ *
+ *  Memory allocation counter management
+ *
+ */
 
 void* STk_count_malloc(size_t size)
 {
-  STk_thread_inc_allocs(STk_current_thread(), size);
+  STk_vm_inc_allocs(STk_get_current_vm(), size);
   return GC_MALLOC(size);
 }
 
 
 void* STk_count_malloc_atomic(size_t size)
 {
-  STk_thread_inc_allocs(STk_current_thread(), size);
+  STk_vm_inc_allocs(STk_get_current_vm(), size);
   return GC_MALLOC_ATOMIC(size);
 }
 
 /* Getter and Setter for the count-allocation parameter */
-SCM get_count_allocs(void)
+static SCM get_count_allocs(void)
 {
   return MAKE_BOOLEAN(STk_count_allocations);
 }
 
-SCM set_count_allocs(SCM value)
+static SCM set_count_allocs(SCM value)
 {
   STk_count_allocations = (value != STk_false);
   return STk_void;
 }
 
 
+void* STk_must_malloc_cell(size_t size)
+{
+  vm_thread_t *vm = STk_get_current_vm();
+
+  if (vm) {
+    register size_t index = size / sizeof(SCM);
+    if (STk_count_allocations) STk_vm_inc_allocs(vm, size);
+
+    if (index <  CELL_POOL_SZ) {
+      SCM tmp, *place = &(vm->cell_pool[index]);
+
+      if (!*place) {
+          /* Pool empty. Fill it with some cells */
+        *place = STk_must_malloc_many(size);
+      }
+      tmp    = *place;
+      *place = GC_NEXT(tmp);
+      return tmp;
+    }
+  }
+  return GC_MALLOC(size);
+}
+
+
+DEFINE_PRIMITIVE("%vm-allocation-reset!", vm_alloc_reset, subr0, (void))
+{
+  vm_thread_t *vm = STk_get_current_vm();
+
+  vm->allocations = vm->bytes_allocated = 0;
+  return STk_void;
+}
+
+DEFINE_PRIMITIVE("%vm-allocation-counter", vm_alloc_count, subr0, (void))
+{
+  return STk_ulong2integer(STk_get_current_vm()->allocations);
+}
+
+DEFINE_PRIMITIVE("%vm-allocation-bytes", vm_alloc_bytes, subr0, (void))
+{
+  return STk_ulong2integer(STk_get_current_vm()->bytes_allocated);
+}
+
+
+/* ********************************************************************** */
 
 void STk_add_primitive(struct primitive_obj *o)
 {
   SCM symbol;
 
   symbol = STk_intern(o->name);
+  STk_define_variable(symbol, (SCM) o, STk_STklos_module);
+}
+
+
+void STk_add_primitive_args(struct primitive_obj *o, char *args)
+{
+  SCM symbol;
+
+  symbol = STk_intern(o->name);
+  o->C_parameters = args;
   STk_define_variable(symbol, (SCM) o, STk_STklos_module);
 }
 
@@ -114,7 +175,7 @@ SCM STk_eval_C_string(const char *str, SCM module)
 
 SCM STk_read_from_C_string(const char *str)
 {
-  return STk_read(STk_open_C_string(str), STk_read_case_sensitive);
+  return STk_read(STk_open_C_string(str), 1);
 }
 
 
@@ -355,20 +416,20 @@ DEFINE_PRIMITIVE("address-ref", address_ref, subr1, (SCM object))
  *                      Argument parsing
  *
 \*===========================================================================*/
-static int Argc;
-static char * optstring;
-static char **Argv;
-static struct option *long_options;
+static int Argc;                     // FIXME? This code is not thread safe.
+static char *optstring;              // since we use global variables. However,
+static char **Argv;                  // it will be probably used only before
+static struct option *long_options;  // we are multi-threads.
 
 
 DEFINE_PRIMITIVE("%initialize-getopt", init_getopt, subr3, (SCM argv, SCM s, SCM v))
 {
   int i, len;
 
-  STk_start_getopt_from_scheme();
-  optind = 1;    /* Initialize optind, since it has already been used
-                  * by ourselves before initializing the VM.
-                  */
+  optind = 1;    // Initialize optind, since it has already been used
+                 // by ourselves before initializing the VM.
+  opterr = 0;    // Tell to getopt_long to not display errors.
+                 // We'll do the job ourselves if needed
 
   /*
    * Argv processing
@@ -417,6 +478,8 @@ DEFINE_PRIMITIVE("%initialize-getopt", init_getopt, subr3, (SCM argv, SCM s, SCM
   return STk_void;
 }
 
+#define GETOPT_BUFSIZE 500
+
 DEFINE_PRIMITIVE("%getopt", getopt, subr0, (void))
 {
   int  n, longindex;
@@ -431,10 +494,50 @@ DEFINE_PRIMITIVE("%getopt", getopt, subr0, (void))
         while (optind < Argc)
           l = STk_cons(STk_Cstring2string(Argv[optind++]), l);
 
-        return STk_cons(MAKE_INT(-1UL), STk_dreverse(l));
+        return LIST2(STk_false, STk_dreverse(l));
       }
     case '?': /* Error or argument missing */
-    case ':': return STk_false;
+    case ':':
+      {
+        char *culprit = Argv[optind-1];
+        char buffer[GETOPT_BUFSIZE];
+
+        // Try to display error message with the usual getopt_long format.
+        // This format is weird, but it seems to be imposed by POSIX.
+        // Warning: This is a bit tricky.
+
+        if (culprit[1] == '-') {
+          // User passed a long option
+          culprit   += 2;                   // skip '--'
+          n          = strlen(culprit);
+          longindex  = -1;
+
+          // Try to see if culprit is a prefix of a known long option. If this
+          // the case, we have a valid option that needs an option which was
+          // absent. Otherwise, the option is invalid
+          for (int i = 0; long_options[i].name; i++) {
+            if (strncmp(culprit, long_options[i].name, strlen(culprit)) == 0) {
+              longindex = i;
+              break;
+            }
+          }
+
+          if (longindex > 0)
+            snprintf(buffer, GETOPT_BUFSIZE, "option '--%s' requires an argument",
+                       long_options[longindex].name);
+          else
+            snprintf(buffer, GETOPT_BUFSIZE, "unrecognized option '--%s'",culprit);
+        }
+        else {
+          // User passed a short option
+          if (strchr(optstring, optopt))
+            snprintf(buffer, GETOPT_BUFSIZE, "option requires an argument -- '%c'",
+                     optopt);
+          else
+            snprintf(buffer, GETOPT_BUFSIZE, "invalid option -- '%c'", optopt);
+        }
+        return LIST2(STk_Cstring2string(buffer), STk_nil);
+      }
     case 0  : /* Long option */
       {
         SCM str = (optarg)? STk_Cstring2string(optarg): STk_void;
@@ -447,6 +550,7 @@ DEFINE_PRIMITIVE("%getopt", getopt, subr0, (void))
       }
   }
 }
+
 
 /*===========================================================================*\
  *
@@ -743,6 +847,27 @@ DEFINE_PRIMITIVE("%c-backtrace", c_backtrace, subr0, (void))
 #endif
   return STk_void;
 }
+
+
+/****
+ **** Tracing GC calls
+ ****
+*/
+
+static void simple_trace_object(SCM ptr, void _UNUSED(*client_data))
+{
+  STk_debug("GC  is called on object (%%x%x): ~S",  ptr, ptr);
+}
+
+
+DEFINE_PRIMITIVE("%gc-trace-object", gc_trace_object, subr1, (SCM ptr))
+{
+  if (!BOXED_OBJP(ptr)) {
+    STk_error("cannot trace non-boxed object ~S", ptr);
+  }
+  STk_register_finalizer(ptr, simple_trace_object);
+  return STk_void;
+}
 #endif
 
 /*===========================================================================*\
@@ -752,6 +877,10 @@ DEFINE_PRIMITIVE("%c-backtrace", c_backtrace, subr0, (void))
 \*===========================================================================*/
 int STk_init_misc(void)
 {
+  ADD_PRIMITIVE(vm_alloc_reset);
+  ADD_PRIMITIVE(vm_alloc_count);
+  ADD_PRIMITIVE(vm_alloc_bytes);
+
   ADD_PRIMITIVE(version);
   ADD_PRIMITIVE(short_version);
   ADD_PRIMITIVE(stable_versionp);
@@ -777,6 +906,7 @@ int STk_init_misc(void)
   ADD_PRIMITIVE(set_debug);
   ADD_PRIMITIVE(test);
   ADD_PRIMITIVE(c_backtrace);
+  ADD_PRIMITIVE(gc_trace_object);
 #endif
   return TRUE;
 }

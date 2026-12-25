@@ -1,7 +1,7 @@
 /*
  * vport.c                                      -- Virtual Ports
  *
- * Copyright © 2005-2022 Erick Gallesio - I3S-CNRS/ESSI <eg@essi.fr>
+ * Copyright © 2005-2026 Erick Gallesio <eg@stklos.net>
  *
  *
  * This program is free software; you can redistribute it and/or modify
@@ -225,7 +225,7 @@ static int vport_puts(const char *s, void *stream)
 
 /*
 <doc EXT open-input-virtual
- * (open-input-virtual :key  (read-char #f) (ready? #f) (eof? #f) (close #f))
+ * (open-input-virtual :key (read-char #f) (ready? #f) (eof? #f) (close #f))
  *
  * Returns a virtual port using the |read-char| procedure to read a
  * character from the port, |ready?| to know if there is any data to
@@ -261,7 +261,7 @@ DEFINE_PRIMITIVE("%open-input-virtual", open_input_vport, subr1, (SCM v))
 {
   SCM z;
   struct vstream  *vs;
-  int flag = (STk_read_case_sensitive) ? PORT_CASE_SENSITIVE : 0;
+  int flag = PORT_CASE_SENSITIVE;
 
   if (!VECTORP(v) || VECTOR_SIZE(v) != 4) error_bad_vector(v, 4);
 
@@ -276,12 +276,11 @@ DEFINE_PRIMITIVE("%open-input-virtual", open_input_vport, subr1, (SCM v))
   vs->putc = vs->putstring = vs->flush = NULL;
 
   PORT_STREAM(z)        = vs;
-  PORT_FLAGS(z)         = PORT_READ | PORT_IS_VIRTUAL | PORT_TEXTUAL | flag;
+  PORT_FLAGS(z)         = PORT_READ|PORT_IS_VIRTUAL|PORT_TEXTUAL|PORT_BINARY | flag;
   PORT_UNGETC(z)        = EOF;
   PORT_LINE(z)          = 1;
   PORT_POS(z)           = 0;
   PORT_FNAME(z)         = "virtual input port";
-  PORT_KW_COL_POS(z)    = STk_keyword_colon_convention();
   PORT_CLOSEHOOK(z)     = STk_false;
 
   PORT_PRINT(z)         = vport_print;
@@ -357,7 +356,7 @@ DEFINE_PRIMITIVE("%open-output-virtual", open_output_vport, subr1, (SCM v))
 {
   SCM z;
   struct vstream  *vs;
-  int flag = (STk_read_case_sensitive) ? PORT_CASE_SENSITIVE : 0;
+  int flag = PORT_CASE_SENSITIVE;
 
   if (!VECTORP(v) || VECTOR_SIZE(v) != 4) error_bad_vector(v, 4);
 

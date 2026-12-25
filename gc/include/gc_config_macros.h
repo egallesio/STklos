@@ -4,7 +4,7 @@
  * Copyright (c) 1998 by Fergus Henderson.  All rights reserved.
  * Copyright (c) 2000-2009 by Hewlett-Packard Development Company.
  * All rights reserved.
- * Copyright (c) 2008-2020 Ivan Maidanski
+ * Copyright (c) 2008-2024 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -150,6 +150,13 @@
 # define _REENTRANT 1
 #endif
 
+#if defined(__clang__) && defined(__CYGWIN__) && defined(GC_THREADS) \
+    && defined(__LP64__)
+  /* Workaround "__stdcall__ ignored for this target" clang warning.    */
+  /* Note: __stdcall is defined implicitly based on __stdcall__.        */
+# define __stdcall__ /* empty */
+#endif
+
 #define __GC
 #if !defined(_WIN32_WCE) || defined(__GNUC__)
 # include <stddef.h>
@@ -185,9 +192,9 @@
 #   endif
 
 # elif defined(__MINGW32__)
-#   if defined(__cplusplus) && defined(GC_BUILD)
+#   if defined(GC_BUILD)
 #     define GC_API extern __declspec(dllexport)
-#   elif defined(GC_BUILD) || defined(__MINGW32_DELAY_LOAD__)
+#   elif defined(__MINGW32_DELAY_LOAD__)
 #     define GC_API __declspec(dllexport)
 #   else
 #     define GC_API extern __declspec(dllimport)
@@ -385,7 +392,7 @@
 # endif
 
 # if (defined(GC_DARWIN_THREADS) || defined(GC_WIN32_PTHREADS) \
-      || defined(GC_OPENBSD_THREADS) || defined(__native_client__)) \
+      || defined(__native_client__)) \
      && !defined(GC_NO_PTHREAD_SIGMASK)
     /* Either there is no pthread_sigmask() or no need to intercept it. */
 #   define GC_NO_PTHREAD_SIGMASK
@@ -450,6 +457,14 @@
 #   define GC_NOEXCEPT noexcept
 # else
 #   define GC_NOEXCEPT throw()
+# endif
+#endif
+
+#ifndef GC_CONSTEXPR
+# if __cplusplus >= 202002L
+#   define GC_CONSTEXPR constexpr
+# else
+#   define GC_CONSTEXPR /* empty */
 # endif
 #endif
 

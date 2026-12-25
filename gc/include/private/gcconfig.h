@@ -3,7 +3,7 @@
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1996 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 2000-2004 Hewlett-Packard Development Company, L.P.
- * Copyright (c) 2009-2021 Ivan Maidanski
+ * Copyright (c) 2009-2025 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -25,6 +25,13 @@
 
 #ifndef GCCONFIG_H
 #define GCCONFIG_H
+
+#ifndef GC_H
+# ifdef HAVE_CONFIG_H
+#   include "config.h"
+# endif
+# include "../gc.h"
+#endif
 
 #ifdef CPPCHECK
 # undef CLOCKS_PER_SEC
@@ -84,7 +91,7 @@ EXTERN_C_BEGIN
 #endif
 
 /* Machine dependent parameters.  Some tuning parameters can be found   */
-/* near the top of gc_private.h.                                        */
+/* near the top of gc_priv.h.                                           */
 
 /* Machine specific parts contributed by various people.  See README file. */
 
@@ -127,6 +134,10 @@ EXTERN_C_BEGIN
 #   define FREEBSD
 # endif
 
+# if defined(__serenity__)
+#   define SERENITY
+# endif
+
 /* And one for Darwin: */
 # if defined(macosx) || (defined(__APPLE__) && defined(__MACH__))
 #   define DARWIN
@@ -156,13 +167,12 @@ EXTERN_C_BEGIN
 # endif
 # if defined(__arm) || defined(__arm__) || defined(__thumb__)
 #    define ARM32
-#    if defined(NACL)
+#    if defined(NACL) || defined(SYMBIAN)
 #      define mach_type_known
 #    elif !defined(LINUX) && !defined(NETBSD) && !defined(FREEBSD) \
           && !defined(OPENBSD) && !defined(DARWIN) && !defined(_WIN32) \
           && !defined(__CEGCC__) && !defined(NN_PLATFORM_CTR) \
-          && !defined(GC_NO_NOSYS) && !defined(SN_TARGET_PSP2) \
-          && !defined(SYMBIAN)
+          && !defined(GC_NO_NOSYS) && !defined(SN_TARGET_PSP2)
 #      define NOSYS
 #      define mach_type_known
 #    endif
@@ -226,13 +236,14 @@ EXTERN_C_BEGIN
 #    define VAX
 #    define mach_type_known
 # endif
-# if defined(mips) || defined(__mips) || defined(_mips)
+# if (defined(mips) || defined(__mips) || defined(_mips)) && !defined(__TANDEM)
 #    define MIPS
 #    if defined(nec_ews) || defined(_nec_ews)
 #      define EWS4800
 #    endif
 #    if !defined(LINUX) && !defined(EWS4800) && !defined(NETBSD) \
-        && !defined(OPENBSD)
+        && !defined(OPENBSD) && !defined(FREEBSD) && !defined(_WIN32_WCE) \
+        && !defined(__CEGCC__) && !defined(__MINGW32CE__)
 #      if defined(ultrix) || defined(__ultrix)
 #        define ULTRIX
 #      else
@@ -348,6 +359,14 @@ EXTERN_C_BEGIN
 #    define mach_type_known
 # endif
 # if defined(OPENBSD) && defined(__amd64__)
+#    define X86_64
+#    define mach_type_known
+# endif
+# if defined(SERENITY) && defined(__i386__)
+#    define I386
+#    define mach_type_known
+# endif
+# if defined(SERENITY) && defined(__x86_64__)
 #    define X86_64
 #    define mach_type_known
 # endif
@@ -574,7 +593,7 @@ EXTERN_C_BEGIN
 #   endif
 #   if defined(_MSC_VER) && defined(_M_IA64)
 #     define IA64
-#     define MSWIN32    /* Really win64, but we don't treat 64-bit      */
+#     define MSWIN32    /* Really Win64, but we do not treat 64-bit     */
                         /* variants as a different platform.            */
 #   endif
 # endif
@@ -652,6 +671,11 @@ EXTERN_C_BEGIN
 #     define  mach_type_known
 #    endif
 # endif
+# if defined(__x86_64__) && defined(__GNU__)
+#   define HURD
+#   define X86_64
+#   define mach_type_known
+# endif
 # if defined(__TANDEM)
     /* Nonstop S-series */
     /* FIXME: Should recognize Integrity series? */
@@ -676,7 +700,7 @@ EXTERN_C_BEGIN
 #   define mach_type_known
 # endif
 # if defined(__riscv) && (defined(FREEBSD) || defined(LINUX) \
-                          || defined(OPENBSD))
+                          || defined(NETBSD) || defined(OPENBSD))
 #   define RISCV
 #   define mach_type_known
 # endif
@@ -694,12 +718,10 @@ EXTERN_C_BEGIN
 #   define mach_type_known
 # endif
 
-# if defined(SYMBIAN)
-#   define mach_type_known
-# endif
-
-# if defined(__EMSCRIPTEN__)
-#   define EMSCRIPTEN
+# if defined(__EMSCRIPTEN__) || defined(EMSCRIPTEN)
+#   ifndef EMSCRIPTEN
+#     define EMSCRIPTEN
+#   endif
 #   define I386
 #   define mach_type_known
 # endif
@@ -869,7 +891,7 @@ EXTERN_C_BEGIN
  *
  * Each architecture may also define the style of virtual dirty bit
  * implementation to be used:
- *   GWW_VDB: Use win32 GetWriteWatch primitive.
+ *   GWW_VDB: Use Win32 GetWriteWatch primitive.
  *   MPROTECT_VDB: Write protect the heap and catch faults.
  *   PROC_VDB: Use the SVR4 /proc primitives to read dirty bits.
  *   SOFT_VDB: Use the Linux /proc primitives to track dirty bits.
@@ -902,6 +924,8 @@ EXTERN_C_BEGIN
      && !(defined(POWERPC) && defined(DARWIN)) /* for MacOS X 10.3.9 */ \
      && !defined(E2K) && !defined(RTEMS) \
      && !defined(__ARMCC_VERSION) /* does not exist in armcc gnu emu */ \
+     && !(defined(__clang__) \
+          && defined(__ARM_ARCH_5TE__) /* clang-19 emits vpush/vpop */) \
      && (!defined(__clang__) \
          || GC_CLANG_PREREQ(8, 0) /* was no-op in clang-3 at least */)
 #   define HAVE_BUILTIN_UNWIND_INIT
@@ -943,6 +967,10 @@ EXTERN_C_BEGIN
 #   ifdef __ELF__
 #     define DYNAMIC_LOADING
 #   endif
+#   ifndef USE_MMAP
+      /* sbrk() is not available. */
+#     define USE_MMAP 1
+#   endif
 #   if !defined(ALPHA) && !defined(SPARC)
       extern char etext[];
 #     define DATASTART GC_FreeBSDGetDataStart(0x1000, (ptr_t)etext)
@@ -956,7 +984,25 @@ EXTERN_C_BEGIN
 # ifdef HAIKU
 #   define OS_TYPE "HAIKU"
 #   define DYNAMIC_LOADING
-#   define MPROTECT_VDB
+    /* Note: DATASTART is not used really, see GC_register_main_static_data. */
+    extern int etext[];
+#   define DATASTART ((ptr_t)(((word)(etext) + 0xfff) & ~(word)0xfff))
+#   define HEURISTIC1 /* relies on pthread_attr_getstack actually */
+#   ifndef USE_GET_STACKBASE_FOR_MAIN
+#     define USE_GET_STACKBASE_FOR_MAIN
+#   endif
+#   define USE_MMAP_ANON
+    /* On Haiku R1, at least, pthread locks never spin but always call      */
+    /* into the kernel if the lock cannot be acquired with a simple atomic  */
+    /* operation.  (Up to 5x overall performance improvement of the         */
+    /* collector is observed by forcing use of spin locks.)                 */
+#   ifndef USE_SPIN_LOCK
+#     define USE_SPIN_LOCK
+#   endif
+    /* TODO: MPROTECT_VDB is not working correctly on anything other than */
+    /* recent nightly Haiku OS builds (as of Nov 2024), and also it is    */
+    /* considerably slower than regular collecting, so do not enable it   */
+    /* for now.                                                           */
     EXTERN_C_END
 #   include <OS.h>
     EXTERN_C_BEGIN
@@ -1058,6 +1104,16 @@ EXTERN_C_BEGIN
 #   endif
 # endif /* OPENBSD */
 
+# ifdef SERENITY
+#   define OS_TYPE "SERENITY"
+    extern int etext[], _end[];
+#   define DATASTART ((ptr_t)(((word)(etext) + 0xfff) & ~(word)0xfff))
+#   define DATAEND ((ptr_t)_end)
+#   define DYNAMIC_LOADING
+    /* TODO: enable mprotect-based VDB */
+#   define USE_MMAP_ANON
+# endif /* SERENITY */
+
 # ifdef SOLARIS
 #   define OS_TYPE "SOLARIS"
     extern int _etext[], _end[];
@@ -1104,13 +1160,15 @@ EXTERN_C_BEGIN
 # define STACK_GRAN 0x1000000
 
 # ifdef SYMBIAN
-#   define MACH_TYPE "SYMBIAN"
 #   define OS_TYPE "SYMBIAN"
-#   define CPP_WORDSZ 32
 #   define ALIGNMENT 4
 #   define DATASTART (ptr_t)ALIGNMENT /* cannot be null */
 #   define DATAEND (ptr_t)ALIGNMENT
-# endif
+#   ifndef USE_MMAP
+      /* sbrk() is not available. */
+#     define USE_MMAP 1
+#   endif
+# endif /* SYMBIAN */
 
 # ifdef M68K
 #   define MACH_TYPE "M68K"
@@ -1150,7 +1208,7 @@ EXTERN_C_BEGIN
 #         endif /* !GLIBC2 */
 #       else
           extern int etext[];
-#         define DATASTART ((ptr_t)((((word)(etext)) + 0xfff) & ~0xfff))
+#         define DATASTART ((ptr_t)((((word)(etext)) + 0xfff) & ~(word)0xfff))
 #       endif
 #   endif
 #   ifdef AMIGA
@@ -1257,7 +1315,7 @@ EXTERN_C_BEGIN
 #     define STACKBOTTOM ((ptr_t)ps3_get_stack_bottom())
 #     define NO_PTHREAD_TRYLOCK
                 /* Current GC LOCK() implementation for PS3 explicitly  */
-                /* use pthread_mutex_lock for some reason.              */
+                /* uses pthread_mutex_lock for some reason.             */
 #   endif
 #   ifdef AIX
 #     define OS_TYPE "AIX"
@@ -1296,9 +1354,8 @@ EXTERN_C_BEGIN
 #     define DATASTART ((ptr_t)__dso_handle) /* OK, that's ugly.    */
 #     define DATAEND ((ptr_t)(__end))
         /* Stack starts at 0xE0000000 for the simulator.  */
-#     undef STACK_GRAN
-#     define STACK_GRAN 0x10000000
-#     define HEURISTIC1
+#     define STACKBOTTOM \
+        ((ptr_t)(((word)GC_approx_sp() + 0xfffffff) & ~(word)0xfffffff))
 #   endif
 # endif
 
@@ -1415,15 +1472,22 @@ EXTERN_C_BEGIN
 #   ifdef SEQUENT
 #       define OS_TYPE "SEQUENT"
         extern int etext[];
-#       define DATASTART ((ptr_t)((((word)(etext)) + 0xfff) & ~0xfff))
+#       define DATASTART ((ptr_t)((((word)(etext)) + 0xfff) & ~(word)0xfff))
 #       define STACKBOTTOM ((ptr_t)0x3ffff000)
 #   endif
 #   ifdef EMSCRIPTEN
 #     define OS_TYPE "EMSCRIPTEN"
 #     define DATASTART (ptr_t)ALIGNMENT
 #     define DATAEND (ptr_t)ALIGNMENT
-#     define USE_MMAP_ANON      /* avoid /dev/zero, not supported */
+      /* Emscripten does emulate mmap and munmap, but those should  */
+      /* not be used in the collector, since WebAssembly lacks the  */
+      /* native support of memory mapping.  Use sbrk() instead.     */
+#     undef USE_MMAP
+#     undef USE_MUNMAP
 #     define STACK_GROWS_DOWN
+#     if defined(GC_THREADS) && !defined(CPPCHECK)
+#       error No threads support yet
+#     endif
 #   endif
 #   if defined(__QNX__)
 #     define OS_TYPE "QNX"
@@ -1435,8 +1499,10 @@ EXTERN_C_BEGIN
 #     define DATAEND ((ptr_t)_end)
 #   endif
 #   ifdef HAIKU
-      extern int etext[];
-#     define DATASTART ((ptr_t)((((word)(etext)) + 0xfff) & ~0xfff))
+      /* Nothing specific. */
+#   endif
+#   ifdef SERENITY
+      /* Nothing specific. */
 #   endif
 #   ifdef SOLARIS
 #       define DATASTART GC_SysVGetDataStart(0x1000, (ptr_t)_etext)
@@ -1449,7 +1515,8 @@ EXTERN_C_BEGIN
 #   ifdef SCO
 #       define OS_TYPE "SCO"
         extern int etext[];
-#       define DATASTART ((ptr_t)((((word)(etext)) + 0x3fffff) & ~0x3fffff) \
+#       define DATASTART ((ptr_t)((((word)(etext)) + 0x3fffff) \
+                                    & ~(word)0x3fffff) \
                                  + ((word)(etext) & 0xfff))
 #       define STACKBOTTOM ((ptr_t)0x7ffffffc)
 #   endif
@@ -1480,7 +1547,7 @@ EXTERN_C_BEGIN
 #       endif
 #       define MAP_FAILED (void *) ((word)-1)
 #       define HEAP_START (ptr_t)0x40000000
-#   endif /* DGUX */
+#   endif
 #   ifdef LINUX
 #       if !defined(REDIRECT_MALLOC)
 #           define MPROTECT_VDB
@@ -1521,7 +1588,7 @@ EXTERN_C_BEGIN
 #            endif
 #       else
              extern int etext[];
-#            define DATASTART ((ptr_t)((((word)(etext)) + 0xfff) & ~0xfff))
+#            define DATASTART ((ptr_t)(((word)(etext) + 0xfff) & ~(word)0xfff))
 #       endif
 #       ifdef USE_I686_PREFETCH
 #         define PREFETCH(x) \
@@ -1561,7 +1628,7 @@ EXTERN_C_BEGIN
 #       define DATASTART ((ptr_t)GC_DATASTART)  /* From gc.h */
 #       define DATAEND   ((ptr_t)GC_DATAEND)
 #       ifndef USE_WINALLOC
-#         /* MPROTECT_VDB does not work, it leads to a spurious exit.   */
+          /* MPROTECT_VDB does not work, it leads to a spurious exit.   */
 #         ifdef USE_MMAP
 #           define NEED_FIND_LIMIT
 #         endif
@@ -1589,7 +1656,12 @@ EXTERN_C_BEGIN
 #   ifdef MSWIN32
 #       define WOW64_THREAD_CONTEXT_WORKAROUND
 #       define RETRY_GET_THREAD_CONTEXT
-#       define MPROTECT_VDB
+#       if defined(__BORLANDC__)
+          /* TODO: VDB based on VirtualProtect and                  */
+          /* SetUnhandledExceptionFilter does not work correctly.   */
+#       else
+#         define MPROTECT_VDB
+#       endif
 #   endif
 #   ifdef MSWINCE
         /* Nothing specific. */
@@ -1602,7 +1674,7 @@ EXTERN_C_BEGIN
         extern int etext[];
         extern int _stklen;
         extern int __djgpp_stack_limit;
-#       define DATASTART ((ptr_t)((((word)(etext)) + 0x1ff) & ~0x1ff))
+#       define DATASTART ((ptr_t)((((word)(etext)) + 0x1ff) & ~(word)0x1ff))
 /* #define STACKBOTTOM ((ptr_t)((word)_stubinfo+_stubinfo->size+_stklen)) */
 #       define STACKBOTTOM ((ptr_t)((word)__djgpp_stack_limit + _stklen))
                 /* This may not be right.  */
@@ -1651,7 +1723,7 @@ EXTERN_C_BEGIN
       extern char _end;
       extern char *_STACKTOP;
       /* Depending on calling conventions Watcom C either precedes      */
-      /* or does not precedes with underscore names of C-variables.     */
+      /* or does not precede with underscore names of C-variables.      */
       /* Make sure startup code variables always have the same names.   */
       #pragma aux __nullarea "*";
       #pragma aux _end "*";
@@ -1675,10 +1747,6 @@ EXTERN_C_BEGIN
 #     define DARWIN_DONT_PARSE_STACK 1
 #     define STACKBOTTOM ((ptr_t)0xc0000000)
 #     define MPROTECT_VDB
-#     if TARGET_OS_IPHONE && !defined(NO_DYLD_BIND_FULLY_IMAGE)
-        /* iPhone/iPad simulator */
-#       define NO_DYLD_BIND_FULLY_IMAGE
-#     endif
 #   endif /* DARWIN */
 # endif
 
@@ -1697,20 +1765,28 @@ EXTERN_C_BEGIN
 # ifdef LOONGARCH
 #   define MACH_TYPE "LoongArch"
 #   ifdef LINUX
-#     pragma weak __data_start
-      extern int __data_start[];
-#     define DATASTART ((ptr_t)(__data_start))
-#     define CPP_WORDSZ _LOONGARCH_SZPTR
-#     define ALIGNMENT (_LOONGARCH_SZPTR/8)
+#     if defined(__GLIBC__)
+#       pragma weak __data_start
+        extern int __data_start[];
+#       define DATASTART ((ptr_t)(__data_start))
+#     else
+#       define SEARCH_FOR_DATA_START
+#     endif
+#     define CPP_WORDSZ (__SIZEOF_SIZE_T__ * 8)
+#     define ALIGNMENT (CPP_WORDSZ/8)
 #   endif
 # endif /* LOONGARCH */
 
 # ifdef MIPS
 #   define MACH_TYPE "MIPS"
 #   ifdef LINUX
-#     pragma weak __data_start
-      extern int __data_start[];
-#     define DATASTART ((ptr_t)(__data_start))
+#     if defined(__GLIBC__)
+#       pragma weak __data_start
+        extern int __data_start[];
+#       define DATASTART ((ptr_t)(__data_start))
+#     else
+#       define SEARCH_FOR_DATA_START
+#     endif
 #     ifdef _MIPS_SZPTR
 #       define CPP_WORDSZ _MIPS_SZPTR
 #       define ALIGNMENT (_MIPS_SZPTR/8)
@@ -1741,12 +1817,13 @@ EXTERN_C_BEGIN
           extern int end[];
 #       endif
         extern int _DYNAMIC_LINKING[], _gp[];
-#       define DATASTART ((ptr_t)((((word)(etext) + 0x3ffff) & ~0x3ffff) \
+#       define DATASTART ((ptr_t)((((word)(etext) + 0x3ffff) \
+                                    & ~(word)0x3ffff) \
                                   + ((word)(etext) & 0xffff)))
 #       define DATAEND ((ptr_t)(edata))
 #       define GC_HAVE_DATAREGION2
 #       define DATASTART2 (_DYNAMIC_LINKING \
-                ? (ptr_t)(((word)_gp + 0x8000 + 0x3ffff) & ~0x3ffff) \
+                ? (ptr_t)(((word)_gp + 0x8000 + 0x3ffff) & ~(word)0x3ffff) \
                 : (ptr_t)edata)
 #       define DATAEND2 ((ptr_t)(end))
 #       define ALIGNMENT 4
@@ -1817,8 +1894,12 @@ EXTERN_C_BEGIN
 #   define CPP_WORDSZ 32
 #   define MACH_TYPE "NIOS2"
 #   ifdef LINUX
-      extern int __data_start[];
-#     define DATASTART ((ptr_t)(__data_start))
+#     if defined(__GLIBC__)
+        extern int __data_start[];
+#       define DATASTART ((ptr_t)(__data_start))
+#     else
+#       define SEARCH_FOR_DATA_START
+#     endif
 #     define ALIGNMENT 4
 #     ifndef HBLKSIZE
 #       define HBLKSIZE 4096
@@ -1830,8 +1911,12 @@ EXTERN_C_BEGIN
 #   define CPP_WORDSZ 32
 #   define MACH_TYPE "OR1K"
 #   ifdef LINUX
-      extern int __data_start[];
-#     define DATASTART ((ptr_t)(__data_start))
+#     if defined(__GLIBC__)
+        extern int __data_start[];
+#       define DATASTART ((ptr_t)(__data_start))
+#     else
+#       define SEARCH_FOR_DATA_START
+#     endif
 #     define ALIGNMENT 4
 #     ifndef HBLKSIZE
 #       define HBLKSIZE 4096
@@ -1863,7 +1948,7 @@ EXTERN_C_BEGIN
         /* this.)                                                       */
         /* This technique also doesn't work with HP/UX 11.xx.  The      */
         /* stack size is settable using the kernel maxssiz variable,    */
-        /* and in 11.23 and latter, the size can be set dynamically.    */
+        /* and in 11.23 and later, the size can be set dynamically.     */
         /* It also doesn't handle SHMEM_MAGIC binaries which have       */
         /* stack and data in the first quadrant.                        */
 #       define STACKBOTTOM ((ptr_t)0x7b033000) /* from /etc/conf/h/param.h */
@@ -1934,14 +2019,16 @@ EXTERN_C_BEGIN
         /* round up from the value of environ to the nearest page boundary */
         /* Probably breaks if putenv is called before collector            */
         /* initialization.                                                 */
-#       define STACKBOTTOM ((ptr_t)(((word)(environ) | (getpagesize()-1))+1))
+#       define STACKBOTTOM ((ptr_t)(((word)environ + getpagesize() - 1) \
+                                    & ~(word)(getpagesize() - 1)))
 /* #    define HEURISTIC2 */
         /* Normally HEURISTIC2 is too conservative, since               */
         /* the text segment immediately follows the stack.              */
-        /* Hence we give an upper pound.                                */
+        /* Hence we give an upper bound.                                */
         /* This is currently unused, since we disabled HEURISTIC2       */
         extern int __start[];
-#       define HEURISTIC2_LIMIT ((ptr_t)((word)(__start) & ~(getpagesize()-1)))
+#       define HEURISTIC2_LIMIT ((ptr_t)((word)(__start) \
+                                         & ~(word)(getpagesize()-1)))
 #       ifndef GC_OSF1_THREADS
           /* Unresolved signal issues with threads.     */
 #         define MPROTECT_VDB
@@ -2064,7 +2151,8 @@ EXTERN_C_BEGIN
     extern int etext[];
 #   ifdef CX_UX
 #       define OS_TYPE "CX_UX"
-#       define DATASTART ((ptr_t)((((word)(etext) + 0x3fffff) & ~0x3fffff) \
+#       define DATASTART ((ptr_t)((((word)(etext) + 0x3fffff) \
+                                    & ~(word)0x3fffff) \
                                   + 0x10000))
 #   endif
 #   ifdef DGUX
@@ -2106,8 +2194,12 @@ EXTERN_C_BEGIN
 #     endif
 #   endif
 #   ifdef LINUX
+#     if defined(__GLIBC__)
         extern int __data_start[] __attribute__((__weak__));
 #       define DATASTART ((ptr_t)(__data_start))
+#     else
+#       define SEARCH_FOR_DATA_START
+#     endif
         extern int _end[] __attribute__((__weak__));
 #       define DATAEND ((ptr_t)(_end))
 #       define CACHE_LINE_SIZE 256
@@ -2137,22 +2229,23 @@ EXTERN_C_BEGIN
 #     if !defined(REDIRECT_MALLOC)
 #       define MPROTECT_VDB
 #     endif
-#     if defined(HOST_ANDROID)
-#       define SEARCH_FOR_DATA_START
-#     else
+#     if defined(__GLIBC__)
         extern int __data_start[] __attribute__((__weak__));
 #       define DATASTART ((ptr_t)__data_start)
+#     else
+#       define SEARCH_FOR_DATA_START
 #     endif
 #   endif
 #   ifdef DARWIN
-      /* iOS */
+      /* OS X, iOS */
 #     define DARWIN_DONT_PARSE_STACK 1
 #     define STACKBOTTOM ((ptr_t)0x16fdfffff)
-      /* MPROTECT_VDB causes use of non-public API like exc_server,     */
-      /* this could be a reason for blocking the client application in  */
-      /* the store.                                                     */
-#     if TARGET_OS_IPHONE && !defined(NO_DYLD_BIND_FULLY_IMAGE)
-#       define NO_DYLD_BIND_FULLY_IMAGE
+#     if TARGET_OS_IPHONE
+        /* MPROTECT_VDB causes use of non-public API like exc_server,   */
+        /* this could be a reason for blocking the client application   */
+        /* in the store.                                                */
+#     elif TARGET_OS_OSX
+#       define MPROTECT_VDB
 #     endif
 #   endif
 #   ifdef FREEBSD
@@ -2172,6 +2265,9 @@ EXTERN_C_BEGIN
 #     define DATAEND (ptr_t)(&__bss_end)
       void *switch_get_stack_bottom(void);
 #     define STACKBOTTOM ((ptr_t)switch_get_stack_bottom())
+#     define GETPAGESIZE() 4096
+#     undef USE_MMAP
+#     undef USE_MUNMAP
 #   endif
 #   ifdef MSWIN32   /* UWP */
       /* TODO: Enable MPROTECT_VDB */
@@ -2228,9 +2324,6 @@ EXTERN_C_BEGIN
 #     define DARWIN_DONT_PARSE_STACK 1
 #     define STACKBOTTOM ((ptr_t)0x30000000)
       /* MPROTECT_VDB causes use of non-public API.     */
-#     if TARGET_OS_IPHONE && !defined(NO_DYLD_BIND_FULLY_IMAGE)
-#       define NO_DYLD_BIND_FULLY_IMAGE
-#     endif
 #   endif
 #   ifdef OPENBSD
       /* Nothing specific. */
@@ -2264,7 +2357,10 @@ EXTERN_C_BEGIN
       extern void *__stack_base__;
 #     define STACKBOTTOM ((ptr_t)(__stack_base__))
 #   endif
-#endif
+#   ifdef SYMBIAN
+      /* Nothing specific. */
+#   endif
+# endif /* ARM32 */
 
 # ifdef CRIS
 #   define MACH_TYPE "CRIS"
@@ -2383,10 +2479,6 @@ EXTERN_C_BEGIN
 #     define DARWIN_DONT_PARSE_STACK 1
 #     define STACKBOTTOM ((ptr_t)0x7fff5fc00000)
 #     define MPROTECT_VDB
-#     if TARGET_OS_IPHONE && !defined(NO_DYLD_BIND_FULLY_IMAGE)
-        /* iPhone/iPad simulator */
-#       define NO_DYLD_BIND_FULLY_IMAGE
-#     endif
 #   endif
 #   ifdef FREEBSD
 #       ifdef __GLIBC__
@@ -2406,8 +2498,10 @@ EXTERN_C_BEGIN
       /* Nothing specific. */
 #   endif
 #   ifdef HAIKU
-#     define HEURISTIC2
-#     define SEARCH_FOR_DATA_START
+      /* Nothing specific. */
+#   endif
+#   ifdef SERENITY
+      /* Nothing specific. */
 #   endif
 #   ifdef SOLARIS
 #     define ELF_CLASS ELFCLASS64
@@ -2415,6 +2509,15 @@ EXTERN_C_BEGIN
 #     ifdef SOLARIS25_PROC_VDB_BUG_FIXED
 #       define PROC_VDB
 #     endif
+#   endif
+#   ifdef HURD
+#     define OS_TYPE "HURD"
+#     define HEURISTIC2
+#     define SEARCH_FOR_DATA_START
+      extern int _end[];
+#     define DATAEND ((ptr_t)(_end))
+#     define DYNAMIC_LOADING
+#     define USE_MMAP_ANON
 #   endif
 #   ifdef CYGWIN32
 #     ifndef USE_WINALLOC
@@ -2464,8 +2567,12 @@ EXTERN_C_BEGIN
 #   define ALIGNMENT 4
 #   define CACHE_LINE_SIZE 64
 #   ifdef LINUX
-      extern int __data_start[] __attribute__((__weak__));
-#     define DATASTART ((ptr_t)__data_start)
+#     if defined(__GLIBC__)
+        extern int __data_start[] __attribute__((__weak__));
+#       define DATASTART ((ptr_t)__data_start)
+#     else
+#       define SEARCH_FOR_DATA_START
+#     endif
 #   endif
 # endif /* ARC */
 
@@ -2492,8 +2599,12 @@ EXTERN_C_BEGIN
 #   define PREFETCH(x) __insn_prefetch(x)
 #   define CACHE_LINE_SIZE 64
 #   ifdef LINUX
-      extern int __data_start[];
-#     define DATASTART ((ptr_t)__data_start)
+#     if defined(__GLIBC__)
+        extern int __data_start[];
+#       define DATASTART ((ptr_t)__data_start)
+#     else
+#       define SEARCH_FOR_DATA_START
+#     endif
 #   endif
 # endif /* TILEPRO */
 
@@ -2507,21 +2618,32 @@ EXTERN_C_BEGIN
 #   define PREFETCH(x) __insn_prefetch_l1(x)
 #   define CACHE_LINE_SIZE 64
 #   ifdef LINUX
-      extern int __data_start[];
-#     define DATASTART ((ptr_t)__data_start)
+#     if defined(__GLIBC__)
+        extern int __data_start[];
+#       define DATASTART ((ptr_t)__data_start)
+#     else
+#       define SEARCH_FOR_DATA_START
+#     endif
 #   endif
 # endif /* TILEGX */
 
 # ifdef RISCV
 #   define MACH_TYPE "RISC-V"
-#   define CPP_WORDSZ __riscv_xlen /* 32 or 64 */
+#   define CPP_WORDSZ (__SIZEOF_SIZE_T__ * 8) /* 32 or 64 */
 #   define ALIGNMENT (CPP_WORDSZ/8)
 #   ifdef FREEBSD
       /* Nothing specific. */
 #   endif
 #   ifdef LINUX
-      extern int __data_start[] __attribute__((__weak__));
-#     define DATASTART ((ptr_t)__data_start)
+#     if defined(__GLIBC__)
+        extern int __data_start[] __attribute__((__weak__));
+#       define DATASTART ((ptr_t)__data_start)
+#     else
+#       define SEARCH_FOR_DATA_START
+#     endif
+#   endif
+#   ifdef NETBSD
+      /* Nothing specific. */
 #   endif
 #   ifdef OPENBSD
       /* Nothing specific. */
@@ -2611,7 +2733,14 @@ EXTERN_C_BEGIN
 # define DATAEND (__end__ != 0 ? (ptr_t)__end__ : (ptr_t)_end)
 #endif
 
-#if (defined(SVR4) || defined(HOST_ANDROID) || defined(HOST_TIZEN)) \
+#if defined(SOLARIS) || defined(DRSNX) || defined(UTS4)
+        /* OS has SVR4 generic features.        */
+        /* Probably others also qualify.        */
+# define SVR4
+#endif
+
+#if (defined(HOST_ANDROID) || defined(HOST_TIZEN) || defined(SERENITY) \
+     || (defined(LINUX) && defined(SPARC))) \
     && !defined(GETPAGESIZE)
   EXTERN_C_END
 # include <unistd.h>
@@ -2621,7 +2750,8 @@ EXTERN_C_BEGIN
 
 #ifndef GETPAGESIZE
 # if defined(AIX) || defined(IRIX5) || defined(LINUX) || defined(SOLARIS) \
-     || defined(NETBSD) || defined(FREEBSD) || defined(HPUX)
+     || defined(NETBSD) || defined(FREEBSD) || defined(OPENBSD) \
+     || defined(HPUX)
     EXTERN_C_END
 #   include <unistd.h>
     EXTERN_C_BEGIN
@@ -2635,12 +2765,6 @@ EXTERN_C_BEGIN
   /* tkill() exists only on arm32/mips(32)/x86. */
   /* NDK r11+ deprecates tkill() but keeps it for Mono clients. */
 # define USE_TKILL_ON_ANDROID
-#endif
-
-#if defined(SOLARIS) || defined(DRSNX) || defined(UTS4)
-        /* OS has SVR4 generic features.        */
-        /* Probably others also qualify.        */
-# define SVR4
 #endif
 
 #if defined(MPROTECT_VDB) && defined(__GLIBC__) \
@@ -2674,8 +2798,18 @@ EXTERN_C_BEGIN
 # define NO_SIGNALS_UNBLOCK_IN_MAIN
 #endif
 
+#if defined(PARALLEL_MARK) && defined(GC_PTHREADS) \
+    && !defined(GC_PTHREADS_PARAMARK) && !defined(__MINGW32__)
+  /* Use pthread-based parallel mark implementation.    */
+  /* Except for MinGW 32/64 to workaround a deadlock in */
+  /* winpthreads-3.0b internals.                        */
+# define GC_PTHREADS_PARAMARK
+#endif
+
 #if !defined(NO_MARKER_SPECIAL_SIGMASK) \
-    && (defined(NACL) || defined(GC_WIN32_PTHREADS))
+    && (defined(NACL) || defined(GC_WIN32_PTHREADS) \
+        || (defined(GC_PTHREADS_PARAMARK) && defined(GC_WIN32_THREADS)) \
+        || defined(GC_NO_PTHREAD_SIGMASK))
   /* Either there is no pthread_sigmask(), or GC marker thread cannot   */
   /* steal and drop user signal calls.                                  */
 # define NO_MARKER_SPECIAL_SIGMASK
@@ -2703,7 +2837,7 @@ EXTERN_C_BEGIN
 #if defined(SVR4) || defined(LINUX) || defined(IRIX5) || defined(HPUX) \
     || defined(OPENBSD) || defined(NETBSD) || defined(FREEBSD) \
     || defined(DGUX) || defined(BSD) || defined(HAIKU) || defined(HURD) \
-    || defined(AIX) || defined(DARWIN) || defined(OSF1)
+    || defined(AIX) || defined(DARWIN) || defined(OSF1) || defined(SERENITY)
 # define UNIX_LIKE      /* Basic Unix-like system calls work.   */
 #endif
 
@@ -2751,9 +2885,9 @@ EXTERN_C_BEGIN
 # undef USE_MMAP
 #endif
 
-#if defined(DARWIN) || defined(FREEBSD) || defined(HAIKU) \
-    || defined(IRIX5) || defined(LINUX) || defined(NETBSD) \
-    || defined(OPENBSD) || defined(SOLARIS) \
+#if defined(DARWIN) || defined(FREEBSD) || defined(IRIX5) || defined(LINUX) \
+    || defined(NETBSD) || defined(OPENBSD) || defined(SERENITY) \
+    || defined(SOLARIS) \
     || ((defined(CYGWIN32) || defined(USE_MMAP) || defined(USE_MUNMAP)) \
         && !defined(USE_WINALLOC))
   /* Try both sbrk and mmap, in that order.     */
@@ -2770,26 +2904,19 @@ EXTERN_C_BEGIN
 # define MUNMAP_THRESHOLD 2
 #endif
 
-#if defined(USE_MUNMAP) && defined(COUNT_UNMAPPED_REGIONS) \
-    && !defined(GC_UNMAPPED_REGIONS_SOFT_LIMIT)
-  /* The default limit of vm.max_map_count on Linux is ~65530.          */
-  /* There is approximately one mapped region to every unmapped region. */
-  /* Therefore if we aim to use up to half of vm.max_map_count for the  */
-  /* GC (leaving half for the rest of the process) then the number of   */
-  /* unmapped regions should be one quarter of vm.max_map_count.        */
-# if defined(__DragonFly__)
-#   define GC_UNMAPPED_REGIONS_SOFT_LIMIT (1000000 / 4)
-# else
-#   define GC_UNMAPPED_REGIONS_SOFT_LIMIT 16384
-# endif
-#endif
-
 #if defined(GC_DISABLE_INCREMENTAL) || defined(DEFAULT_VDB)
 # undef GWW_VDB
 # undef MPROTECT_VDB
 # undef PCR_VDB
 # undef PROC_VDB
 # undef SOFT_VDB
+#endif
+
+#if defined(USE_PROC_FOR_LIBRARIES) && !defined(LINUX) \
+    && defined(GC_SINGLE_OBJ_BUILD)
+  /* GC_proc_read_dirty() use the new structured "/proc" definitions,   */
+  /* but GC_register_dynamic_libraries() requires the old ones.         */
+# undef PROC_VDB
 #endif
 
 #ifdef NO_GWW_VDB
@@ -2849,7 +2976,9 @@ EXTERN_C_BEGIN
 #endif
 
 #if defined(MPROTECT_VDB) && !defined(MSWIN32) && !defined(MSWINCE)
+  EXTERN_C_END
 # include <signal.h> /* for SA_SIGINFO, SIGBUS */
+  EXTERN_C_BEGIN
 #endif
 
 #if defined(SIGBUS) && !defined(HAVE_SIGBUS) && !defined(CPPCHECK)
@@ -2878,9 +3007,30 @@ EXTERN_C_BEGIN
 # define NO_VDB_FOR_STATIC_ROOTS
 #endif
 
+#if defined(MPROTECT_VDB) && !defined(DONT_COUNT_PROTECTED_REGIONS) \
+    && !defined(COUNT_PROTECTED_REGIONS) \
+    && (defined(LINUX) || defined(__DragonFly__))
+# define COUNT_PROTECTED_REGIONS
+#endif
+
+#if (defined(COUNT_PROTECTED_REGIONS) || defined(COUNT_UNMAPPED_REGIONS)) \
+    && !defined(GC_UNMAPPED_REGIONS_SOFT_LIMIT)
+  /* The default limit of vm.max_map_count on Linux is ~65530.      */
+  /* There is approximately one mapped region to every protected or */
+  /* unmapped region.  Therefore if we aim to use up to half of     */
+  /* vm.max_map_count for the GC (leaving half for the rest of the  */
+  /* process) then the number of such regions should be one quarter */
+  /* of vm.max_map_count.                                           */
+# if defined(__DragonFly__)
+#   define GC_UNMAPPED_REGIONS_SOFT_LIMIT (1000000 / 4)
+# else
+#   define GC_UNMAPPED_REGIONS_SOFT_LIMIT 16384
+# endif
+#endif
+
 #if ((defined(UNIX_LIKE) && (defined(DARWIN) || defined(HAIKU) \
                              || defined(HURD) || defined(OPENBSD) \
-                             || defined(ARM32) \
+                             || defined(SERENITY) || defined(ARM32) \
                              || defined(AVR32) || defined(MIPS) \
                              || defined(NIOS2) || defined(OR1K))) \
      || (defined(LINUX) && !defined(__gnu_linux__)) \
@@ -2928,7 +3078,7 @@ EXTERN_C_BEGIN
   /* lock.  This isn't safe after the world has stopped.  So we must    */
   /* call GC_register_dynamic_libraries before stopping the world.      */
   /* For performance reasons, this may be beneficial on other           */
-  /* platforms as well, though it should be avoided in win32.           */
+  /* platforms as well, though it should be avoided on Windows.         */
 #endif /* LINUX */
 
 #if defined(SEARCH_FOR_DATA_START)
@@ -2989,6 +3139,16 @@ EXTERN_C_BEGIN
 # define THREADS
 #endif
 
+/*
+ * If the client app is known not to create threads (even indirectly in
+ * the used libraries) and the collector is not multi-threaded, then the
+ * collector could be built with `SINGLE_THREADED_PROCESS` macro defined.
+ * But in practice the macro should never be defined.
+ */
+#if defined(THREADS) && defined(SINGLE_THREADED_PROCESS)
+# undef SINGLE_THREADED_PROCESS
+#endif
+
 #if defined(PARALLEL_MARK) && !defined(THREADS) && !defined(CPPCHECK)
 # error Invalid config: PARALLEL_MARK requires GC_THREADS
 #endif
@@ -2997,19 +3157,23 @@ EXTERN_C_BEGIN
 # error Invalid config: GWW_VDB requires USE_WINALLOC
 #endif
 
-#if (((defined(MSWIN32) || defined(MSWINCE)) && !defined(__GNUC__)) \
-        || (defined(MSWIN32) && defined(I386)) /* for Win98 */ \
+#if (defined(MSWIN32) || defined(MSWINCE) \
         || (defined(USE_PROC_FOR_LIBRARIES) && defined(THREADS))) \
     && !defined(NO_CRT) && !defined(NO_WRAP_MARK_SOME)
   /* Under rare conditions, we may end up marking from nonexistent      */
   /* memory.  Hence we need to be prepared to recover by running        */
   /* GC_mark_some with a suitable handler in place.                     */
-  /* TODO: Probably replace __GNUC__ above with ndef GC_PTHREADS.       */
-  /* FIXME: Should we really need it for WinCE?  If yes then            */
-  /* WRAP_MARK_SOME should be also defined for CeGCC which requires     */
-  /* CPU/OS-specific code in mark_ex_handler and GC_mark_some (for      */
-  /* manual stack unwinding and exception handler installation).        */
+  /* TODO: Should we also define it for Cygwin?                         */
 # define WRAP_MARK_SOME
+#endif
+
+#if defined(FREEBSD) && defined(PARALLEL_MARK) && defined(REDIRECT_MALLOC)
+  /* Prevent calling redirected strdup() from a marker thread.  */
+# undef HAVE_PTHREAD_SETNAME_NP_WITH_TID
+#endif
+
+#if defined(GC_DISABLE_SUSPEND_THREAD)
+# undef GC_ENABLE_SUSPEND_THREAD
 #endif
 
 #if defined(PARALLEL_MARK) && !defined(DEFAULT_STACK_MAYBE_SMALL) \
@@ -3034,13 +3198,22 @@ EXTERN_C_BEGIN
 
 /* Outline pthread primitives to use in GC_get_[main_]stack_base.       */
 #if ((defined(FREEBSD) && defined(__GLIBC__)) /* kFreeBSD */ \
-     || defined(LINUX) || defined(NETBSD) || defined(HOST_ANDROID)) \
+     || defined(HAIKU) || defined(LINUX) || defined(NETBSD)) \
     && !defined(NO_PTHREAD_GETATTR_NP)
 # define HAVE_PTHREAD_GETATTR_NP 1
 #elif defined(FREEBSD) && !defined(__GLIBC__) \
       && !defined(NO_PTHREAD_ATTR_GET_NP)
 # define HAVE_PTHREAD_NP_H 1 /* requires include pthread_np.h */
 # define HAVE_PTHREAD_ATTR_GET_NP 1
+#endif
+
+#if defined(GC_PTHREADS) && !defined(E2K) && !defined(IA64) \
+    && (!defined(DARWIN) || defined(DARWIN_DONT_PARSE_STACK)) \
+    && !defined(SN_TARGET_PSP2) && !defined(REDIRECT_MALLOC)
+  /* Note: unimplemented in case of redirection of malloc() because     */
+  /* the client-provided function might call some pthreads primitive    */
+  /* which, in turn, may use malloc() internally.                       */
+# define STACKPTR_CORRECTOR_AVAILABLE
 #endif
 
 #if defined(UNIX_LIKE) && defined(THREADS) && !defined(NO_CANCEL_SAFE) \
@@ -3066,19 +3239,36 @@ EXTERN_C_BEGIN
 # define IF_CANCEL(x) /* empty */
 #endif
 
+#if defined(DARWIN) && defined(MPROTECT_VDB) \
+    && !defined(NO_DESC_CATCH_EXCEPTION_RAISE) \
+    && !defined(FORCE_DESC_CATCH_EXCEPTION_RAISE) && GC_CLANG_PREREQ(17, 0)
+  /* Workaround "REFERENCED_DYNAMICALLY flag on _catch_exception_raise" */
+  /* linker deprecation warnings on macOS 15.4.                         */
+# define NO_DESC_CATCH_EXCEPTION_RAISE
+#endif
+
 #if !defined(CAN_HANDLE_FORK) && !defined(NO_HANDLE_FORK) \
     && !defined(HAVE_NO_FORK) \
     && ((defined(GC_PTHREADS) && !defined(NACL) \
          && !defined(GC_WIN32_PTHREADS) && !defined(USE_WINALLOC)) \
-        || (defined(DARWIN) && defined(MPROTECT_VDB)) || defined(HANDLE_FORK))
+        || (defined(DARWIN) && defined(MPROTECT_VDB) /* && !THREADS */) \
+        || (defined(HANDLE_FORK) && defined(GC_PTHREADS)))
   /* Attempts (where supported and requested) to make GC_malloc work in */
   /* a child process fork'ed from a multi-threaded parent.              */
 # define CAN_HANDLE_FORK
 #endif
 
+/* Workaround "failed to create new win32 semaphore" Cygwin fatal error */
+/* during semaphores fixup-after-fork.                                  */
+#if defined(CYGWIN32) && defined(GC_WIN32_THREADS) \
+    && defined(CAN_HANDLE_FORK) && !defined(EMULATE_PTHREAD_SEMAPHORE) \
+    && !defined(CYGWIN_SEM_FIXUP_AFTER_FORK_BUG_FIXED)
+# define EMULATE_PTHREAD_SEMAPHORE
+#endif
+
 #if defined(CAN_HANDLE_FORK) && !defined(CAN_CALL_ATFORK) \
     && !defined(GC_NO_CAN_CALL_ATFORK) && !defined(HOST_TIZEN) \
-    && !defined(HURD) && (!defined(HOST_ANDROID) || __ANDROID_API__ >= 21)
+    && (!defined(HOST_ANDROID) || __ANDROID_API__ >= 21)
   /* Have working pthread_atfork().     */
 # define CAN_CALL_ATFORK
 #endif
@@ -3106,7 +3296,7 @@ EXTERN_C_BEGIN
 #if !defined(MSGBOX_ON_ERROR) && !defined(NO_MSGBOX_ON_ERROR) \
     && !defined(SMALL_CONFIG) && defined(MSWIN32) \
     && !defined(MSWINRT_FLAVOR) && !defined(MSWIN_XBOX1)
-  /* Show Windows message box with "OK" button on a GC fatal error.     */
+  /* Show a Windows message box with "OK" button on a GC fatal error.   */
   /* Client application is terminated once the user clicks the button.  */
 # define MSGBOX_ON_ERROR
 #endif
@@ -3199,6 +3389,14 @@ EXTERN_C_BEGIN
 # define NEED_CALLINFO
 #endif
 
+#if defined(NEED_CALLINFO) && defined(LINUX) && !defined(SMALL_CONFIG) \
+    && !defined(CALLINFO_USE_ADDR2LINE) && !defined(REDIRECT_MALLOC)
+  /* Use addr2line utility when printing callers to get symbol line */
+  /* numbers.  Not supported in case of malloc redirection because  */
+  /* the current implementation uses popen() which may call malloc. */
+# define CALLINFO_USE_ADDR2LINE
+#endif
+
 #if (defined(FREEBSD) || (defined(DARWIN) && !defined(_POSIX_C_SOURCE)) \
         || (defined(SOLARIS) && (!defined(_XOPEN_SOURCE) \
                                  || defined(__EXTENSIONS__))) \
@@ -3215,7 +3413,7 @@ EXTERN_C_BEGIN
 #endif
 
 #if defined(POINTER_SHIFT) && !defined(POINTER_MASK)
-# define POINTER_MASK ((word)(-1))
+# define POINTER_MASK ((word)(signed_word)(-1))
 #endif
 
 #if !defined(FIXUP_POINTER) && defined(POINTER_MASK)
@@ -3245,7 +3443,11 @@ EXTERN_C_BEGIN
 # endif
 # if defined(REDIRECT_MALLOC) && defined(THREADS) && !defined(LINUX) \
      && !defined(REDIRECT_MALLOC_IN_HEADER)
-#   error REDIRECT_MALLOC with THREADS works at most on Linux
+    /* May work on other platforms (e.g. Darwin) provided the client    */
+    /* ensures all the client threads are registered with the GC,       */
+    /* e.g. by using the preprocessor-based interception of the thread  */
+    /* primitives (i.e., define GC_THREADS and include gc.h from all    */
+    /* the client files those are using pthread_create and friends).    */
 # endif
 #endif /* !CPPCHECK */
 
@@ -3325,9 +3527,6 @@ EXTERN_C_BEGIN
 # elif defined(NINTENDO_SWITCH)
     void *switch_get_mem(size_t bytes);
 #   define GET_MEM(bytes) (struct hblk*)switch_get_mem(bytes)
-# elif defined(HAIKU)
-    ptr_t GC_haiku_get_mem(size_t bytes);
-#   define GET_MEM(bytes) (struct hblk*)GC_haiku_get_mem(bytes)
 # elif defined(EMSCRIPTEN_TINY)
     void *emmalloc_memalign(size_t alignment, size_t size);
 #   define GET_MEM(bytes) (struct hblk*)emmalloc_memalign(GC_page_size, bytes)

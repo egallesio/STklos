@@ -2,7 +2,7 @@
  * Copyright 1988, 1989 Hans-J. Boehm, Alan J. Demers
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1999-2001 by Hewlett-Packard Company. All rights reserved.
- * Copyright (c) 2008-2021 Ivan Maidanski
+ * Copyright (c) 2008-2025 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -74,6 +74,13 @@
 #endif
 
 GC_FAR struct _GC_arrays GC_arrays /* = { 0 } */;
+
+#ifdef SEPARATE_GLOBALS
+void *GC_objfreelist[MAXOBJGRANULES + 1] = { NULL };
+void *GC_aobjfreelist[MAXOBJGRANULES + 1] = { NULL };
+
+word GC_bytes_allocd = 0;
+#endif
 
 GC_INNER unsigned GC_n_mark_procs = GC_RESERVED_MARK_PROCS;
 
@@ -248,7 +255,7 @@ STATIC void GC_init_size_map(void)
         GC_size_map[i] = ROUNDED_UP_GRANULES(i);
 #       ifndef _MSC_VER
           GC_ASSERT(GC_size_map[i] < TINY_FREELISTS);
-          /* Seems to tickle bug in VC++ 2008 for AMD64 */
+          /* Seems to tickle bug in VC++ 2008 for x64 */
 #       endif
     }
     /* We leave the rest of the array to be filled in on demand. */
@@ -281,7 +288,8 @@ STATIC void GC_init_size_map(void)
 # ifdef THREADS
 #   define BIG_CLEAR_SIZE 2048  /* Clear this much now and then.        */
 # else
-    STATIC word GC_stack_last_cleared = 0; /* GC_no when we last did this */
+    STATIC word GC_stack_last_cleared = 0;
+                        /* GC_gc_no value when we last did this.        */
     STATIC ptr_t GC_min_sp = NULL;
                         /* Coolest stack pointer value from which       */
                         /* we've already cleared the stack.             */
@@ -363,22 +371,22 @@ STATIC void GC_init_size_map(void)
         ptr_t limit = sp;
 
         MAKE_HOTTER(limit, BIG_CLEAR_SIZE*sizeof(word));
-        limit = (ptr_t)((word)limit & ~0xf);
+        limit = (ptr_t)((word)limit & ~(word)0xf);
                         /* Make it sufficiently aligned for assembly    */
                         /* implementations of GC_clear_stack_inner.     */
         return GC_clear_stack_inner(arg, limit);
       }
       BZERO((void *)dummy, SMALL_CLEAR_SIZE*sizeof(word));
 #   else
-      if (GC_gc_no > GC_stack_last_cleared) {
-        /* Start things over, so we clear the entire stack again */
-        if (GC_stack_last_cleared == 0)
+      if (GC_gc_no != GC_stack_last_cleared) {
+        /* Start things over, so we clear the entire stack again.   */
+        if (EXPECT(NULL == GC_high_water, FALSE))
           GC_high_water = (ptr_t)GC_stackbottom;
         GC_min_sp = GC_high_water;
         GC_stack_last_cleared = GC_gc_no;
         GC_bytes_allocd_at_reset = GC_bytes_allocd;
       }
-      /* Adjust GC_high_water */
+      /* Adjust GC_high_water.  */
       MAKE_COOLER(GC_high_water, WORDS_TO_BYTES(DEGRADE_RATE) + GC_SLOP);
       if ((word)sp HOTTER_THAN (word)GC_high_water) {
           GC_high_water = sp;
@@ -389,7 +397,7 @@ STATIC void GC_init_size_map(void)
 
         MAKE_HOTTER(limit, SLOP);
         if ((word)sp COOLER_THAN (word)limit) {
-          limit = (ptr_t)((word)limit & ~0xf);
+          limit = (ptr_t)((word)limit & ~(word)0xf);
                           /* Make it sufficiently aligned for assembly  */
                           /* implementations of GC_clear_stack_inner.   */
           GC_min_sp = sp;
@@ -410,7 +418,7 @@ STATIC void GC_init_size_map(void)
 
 #endif /* !ALWAYS_SMALL_CLEAR_STACK && !STACK_NOT_SCANNED */
 
-/* Return a pointer to the base address of p, given a pointer to a      */
+/* Return a pointer to the base address of p, given a pointer to        */
 /* an address within an object.  Return 0 o.w.                          */
 GC_API void * GC_CALL GC_base(void * p)
 {
@@ -434,7 +442,7 @@ GC_API void * GC_CALL GC_base(void * p)
         }
     if (HBLK_IS_FREE(candidate_hdr)) return(0);
     /* Make sure r points to the beginning of the object */
-        r = (ptr_t)((word)r & ~(WORDS_TO_BYTES(1) - 1));
+        r = (ptr_t)((word)r & ~(word)(WORDS_TO_BYTES(1)-1));
         {
             size_t offset = HBLKDISPL(r);
             word sz = candidate_hdr -> hb_sz;
@@ -461,20 +469,21 @@ GC_API int GC_CALL GC_is_heap_ptr(const void *p)
     return HDR_FROM_BI(bi, p) != 0;
 }
 
-/* Return the size of an object, given a pointer to its base.           */
-/* (For small objects this also happens to work from interior pointers, */
-/* but that shouldn't be relied upon.)                                  */
 GC_API size_t GC_CALL GC_size(const void * p)
 {
-    hdr * hhdr = HDR(p);
+    hdr *hhdr;
 
+    /* Accept NULL for compatibility with malloc_usable_size(). */
+    if (EXPECT(NULL == p, FALSE)) return 0;
+
+    hhdr = HDR(p);
     return (size_t)hhdr->hb_sz;
 }
-
 
 /* These getters remain unsynchronized for compatibility (since some    */
 /* clients could call some of them from a GC callback holding the       */
 /* allocator lock).                                                     */
+
 GC_API size_t GC_CALL GC_get_heap_size(void)
 {
     /* ignore the memory space returned to OS (i.e. count only the      */
@@ -647,9 +656,9 @@ GC_API void GC_CALL GC_get_heap_usage_safe(GC_word *pheap_size,
 #ifdef GC_READ_ENV_FILE
   /* This works for Win32/WinCE for now.  Really useful only for WinCE. */
   STATIC char *GC_envfile_content = NULL;
-                        /* The content of the GC "env" file with CR and */
-                        /* LF replaced to '\0'.  NULL if the file is    */
-                        /* missing or empty.  Otherwise, always ends    */
+                        /* The contents of the GC "env" file with CR    */
+                        /* and LF replaced to '\0'.  NULL if the file   */
+                        /* is missing or empty.  Otherwise, always ends */
                         /* with '\0'.                                   */
   STATIC unsigned GC_envfile_length = 0;
                         /* Length of GC_envfile_content (if non-NULL).  */
@@ -688,7 +697,7 @@ GC_API void GC_CALL GC_get_heap_usage_safe(GC_word *pheap_size,
       len = (unsigned)GetFileSize(hFile, NULL);
       if (len <= 1 || len >= GC_ENVFILE_MAXLEN) {
         CloseHandle(hFile);
-        return; /* invalid file length - ignoring the file content */
+        return; /* invalid file length - ignoring the file contents */
       }
       /* At this execution point, GC_setpagesize() and GC_init_win32()  */
       /* must already be called (for GET_MEM() to work correctly).      */
@@ -710,8 +719,8 @@ GC_API void GC_CALL GC_get_heap_usage_safe(GC_word *pheap_size,
       }
       CloseHandle(hFile);
       if (ofs != len || nBytesRead != 0) {
-        /* TODO: recycle content */
-        return; /* read operation is failed - ignoring the file content */
+        /* TODO: recycle `content` */
+        return; /* read operation is failed - ignoring the file contents */
       }
       content[ofs] = '\0';
       while (ofs-- > 0) {
@@ -782,12 +791,18 @@ GC_API int GC_CALL GC_is_init_called(void)
   {
     if (GC_find_leak && !skip_gc_atexit) {
 #     ifdef THREADS
-        GC_in_thread_creation = TRUE; /* OK to collect from unknown thread. */
-        GC_gcollect();
-        GC_in_thread_creation = FALSE;
-#     else
-        GC_gcollect();
+        /* Check that the thread executing at-exit functions is     */
+        /* the same as the one performed the GC initialization,     */
+        /* otherwise the latter thread might already be dead but    */
+        /* still registered and this, as a consequence, might       */
+        /* cause a signal delivery fail when suspending the threads */
+        /* on platforms that do not guarantee ESRCH returned if     */
+        /* the signal is not delivered.                             */
+        /* It should also prevent "Collecting from unknown thread"  */
+        /* abort in GC_push_all_stacks().                           */
+        if (!GC_is_main_thread() || !GC_thread_is_registered()) return;
 #     endif
+      GC_gcollect();
     }
   }
 #endif
@@ -952,6 +967,29 @@ GC_API void GC_CALL GC_init(void)
 #     ifndef GC_ALWAYS_MULTITHREADED
         GC_ASSERT(!GC_need_to_lock);
 #     endif
+      {
+#       if !defined(GC_BUILTIN_ATOMIC) && defined(HP_PA) \
+           && (defined(USE_SPIN_LOCK) || defined(NEED_FAULT_HANDLER_LOCK))
+          AO_TS_t ts_init = AO_TS_INITIALIZER;
+
+          /* Arrays can only be initialized when declared. */
+#         ifdef USE_SPIN_LOCK
+            BCOPY(&ts_init, (/* no volatile */ void *)&GC_allocate_lock,
+                  sizeof(GC_allocate_lock));
+#         endif
+#         ifdef NEED_FAULT_HANDLER_LOCK
+            BCOPY(&ts_init, (/* no volatile */ void *)&GC_fault_handler_lock,
+                  sizeof(GC_fault_handler_lock));
+#         endif
+#       else
+#         ifdef USE_SPIN_LOCK
+            GC_allocate_lock = AO_TS_INITIALIZER;
+#         endif
+#         ifdef NEED_FAULT_HANDLER_LOCK
+            GC_fault_handler_lock = AO_TS_INITIALIZER;
+#         endif
+#       endif
+      }
 #     ifdef SN_TARGET_PS3
         {
           pthread_mutexattr_t mattr;
@@ -1200,7 +1238,8 @@ GC_API void GC_CALL GC_init(void)
 #   if ALIGNMENT > GC_DS_TAGS
       /* Adjust normal object descriptor for extra allocation.  */
       if (EXTRA_BYTES != 0)
-        GC_obj_kinds[NORMAL].ok_descriptor = (word)(-ALIGNMENT) | GC_DS_LENGTH;
+        GC_obj_kinds[NORMAL].ok_descriptor =
+                        ((~(word)ALIGNMENT) + 1) | GC_DS_LENGTH;
 #   endif
     GC_exclude_static_roots_inner(beginGC_arrays, endGC_arrays);
     GC_exclude_static_roots_inner(beginGC_obj_kinds, endGC_obj_kinds);
@@ -1402,7 +1441,7 @@ GC_API void GC_CALL GC_enable_incremental(void)
       LOCK();
       if (!GC_incremental) {
         GC_setpagesize();
-        /* if (GC_no_win32_dlls) goto out; Should be win32S test? */
+        /* TODO: Should we skip enabling incremental if win32s? */
         maybe_install_looping_handler(); /* Before write fault handler! */
         if (!GC_is_initialized) {
           UNLOCK();
@@ -1761,7 +1800,8 @@ GC_API void GC_CALL GC_start_mark_threads(void)
 #   endif
 # endif /* !GC_NO_TYPES && !SN_TARGET_PSP2 */
 
-  STATIC int GC_write(int fd, const char *buf, size_t len)
+  STATIC int GC_write(int fd GC_ATTR_UNUSED, const char *buf GC_ATTR_UNUSED,
+                      size_t len)
   {
 #   if defined(ECOS) || defined(PLATFORM_WRITE) || defined(SN_TARGET_PSP2) \
        || defined(NOSYS)
@@ -1966,7 +2006,7 @@ GC_API GC_warn_proc GC_CALL GC_get_warn_proc(void)
 
 #if !defined(PCR) && !defined(SMALL_CONFIG)
   /* Print (or display) a message before abnormal exit (including       */
-  /* abort).  Invoked from ABORT(msg) macro (there msg is non-NULL)     */
+  /* abort).  Invoked from ABORT(msg) macro (where msg is non-NULL)     */
   /* and from EXIT() macro (msg is NULL in that case).                  */
   STATIC void GC_CALLBACK GC_default_on_abort(const char *msg)
   {
@@ -1994,6 +2034,11 @@ GC_API GC_warn_proc GC_CALL GC_get_warn_proc(void)
       }
 #   else
       __android_log_assert("*" /* cond */, GC_ANDROID_LOG_TAG, "%s\n", msg);
+#   endif
+#   if defined(HAIKU) && !defined(DONT_CALL_DEBUGGER)
+      /* This will cause the crash reason to appear in any debug reports  */
+      /* generated (by the default system application crash dialog).      */
+      debugger(msg);
 #   endif
     }
 
@@ -2147,13 +2192,9 @@ GC_API void * GC_CALL GC_call_with_alloc_lock(GC_fn_type fn, void *client_data)
     void * result;
     DCL_LOCK_STATE;
 
-#   ifdef THREADS
-      LOCK();
-#   endif
+    LOCK();
     result = (*fn)(client_data);
-#   ifdef THREADS
-      UNLOCK();
-#   endif
+    UNLOCK();
     return(result);
 }
 
@@ -2348,8 +2389,7 @@ GC_API void * GC_CALL GC_do_blocking(GC_fn_type fn, void * client_data)
 static void block_add_size(struct hblk *h, word pbytes)
 {
   hdr *hhdr = HDR(h);
-  *(word *)pbytes += (WORDS_TO_BYTES(hhdr->hb_sz) + (HBLKSIZE - 1))
-                        & ~(word)(HBLKSIZE - 1);
+  *(word *)pbytes += (hhdr -> hb_sz + (HBLKSIZE - 1)) & ~(word)(HBLKSIZE - 1);
 }
 
 GC_API size_t GC_CALL GC_get_memory_use(void)
@@ -2411,6 +2451,37 @@ GC_API GC_word GC_CALL GC_get_gc_no(void)
     UNLOCK();
     return fn;
   }
+
+# ifdef STACKPTR_CORRECTOR_AVAILABLE
+    GC_INNER GC_sp_corrector_proc GC_sp_corrector = 0;
+# endif
+
+  GC_API void GC_CALL GC_set_sp_corrector(
+                                GC_sp_corrector_proc fn GC_ATTR_UNUSED)
+  {
+#   ifdef STACKPTR_CORRECTOR_AVAILABLE
+      DCL_LOCK_STATE;
+
+      LOCK();
+      GC_sp_corrector = fn;
+      UNLOCK();
+#   endif
+  }
+
+  GC_API GC_sp_corrector_proc GC_CALL GC_get_sp_corrector(void)
+  {
+#   ifdef STACKPTR_CORRECTOR_AVAILABLE
+      GC_sp_corrector_proc fn;
+      DCL_LOCK_STATE;
+
+      LOCK();
+      fn = GC_sp_corrector;
+      UNLOCK();
+      return fn;
+#   else
+      return 0; /* unsupported */
+#   endif
+  }
 #endif /* THREADS */
 
 /* Setter and getter functions for the public R/W function variables.   */
@@ -2419,8 +2490,9 @@ GC_API GC_word GC_CALL GC_get_gc_no(void)
 
 GC_API void GC_CALL GC_set_oom_fn(GC_oom_func fn)
 {
-    GC_ASSERT(NONNULL_ARG_NOT_NULL(fn));
     DCL_LOCK_STATE;
+
+    GC_ASSERT(NONNULL_ARG_NOT_NULL(fn));
     LOCK();
     GC_oom_fn = fn;
     UNLOCK();

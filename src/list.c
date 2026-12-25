@@ -2,7 +2,7 @@
  *
  * l i s t . c                  -- Lists procedures
  *
- * Copyright © 1993-2023 Erick Gallesio <eg@stklos.net>
+ * Copyright © 1993-2025 Erick Gallesio <eg@stklos.net>
  *
  *
  * This program is free software; you can redistribute it and/or modify
@@ -25,7 +25,7 @@
  */
 
 #include "stklos.h"
-
+#include "vm.h"      // FIXME:
 /*===========================================================================*\
  *
  *                              Utilities
@@ -47,6 +47,11 @@ static void error_bad_list(SCM x)
   STk_error("bad list ~W", x);
 }
 
+static void error_improper_list(SCM x)
+{
+  STk_error("improper list ~W", x);
+}
+
 static void error_bad_proc(SCM x)
 {
   STk_error("bad procedure ~S", x);
@@ -66,9 +71,15 @@ static void error_not_exact_positive(SCM x)
 {
   STk_error("index ~W is not an exact positive integer", x);
 }
+
 static void error_bad_comparison_function(SCM x)
 {
   STk_error("bad comparison function ~S", x);
+}
+
+static void verify_at_least_2_args(int n)
+{
+  if (n < 2) STk_error("at least two arguments needed");
 }
 
 int STk_int_length(SCM l)
@@ -84,6 +95,206 @@ int STk_int_length(SCM l)
   }
 }
 
+
+static SCM simple_list_copy(SCM l, int len)
+{
+  if (NULLP(l)) return STk_nil;
+  else {
+    SCM res = STk_C_make_list(len, STk_void);
+    SCM ptr_to = res;
+    SCM ptr_from = l;
+
+    while (--len) {
+      CAR(ptr_to) = CAR(ptr_from);
+      ptr_from = CDR(ptr_from);
+      ptr_to   = CDR(ptr_to);
+    }
+
+    /* last pair of the result */
+    CAR(ptr_to) = CAR(ptr_from);
+    CDR(ptr_to) = STk_nil;
+
+    return res;
+  }
+}
+
+/* STk_C_make_list
+ *
+ * Allocate a list of n cons cells, all of them initialized with the value of init.
+ *
+ * We use here the (weird) function STk_must_malloc_many. This function
+ * returns a list of objects, linked through their first word. It is faster
+ * than n successive calls to STk_must_malloc, since the allocation lock can
+ * be acquired and released many fewer times.  Note that STk_must_malloc_many
+ * returns an unknown (small) number of objects If this number is less than n,
+ * we call another time STk_must_malloc_many. If it is bigger, the unused
+ * objects will be collected back later by the GC (if we do nothing). To avoid
+ * to "abandon" unused objects when the function returns, we keep the (already
+ * allocated, but unused, cells, in the `pool` variable. When the function
+ * is entered again, it will be used, in place of a call to the function
+ * `STk_must_malloc_many`. Hence, this reduces tremendously the work of the GC.
+ */
+
+SCM STk_C_make_list(int n, SCM init)
+{
+  if (!n)
+    return STk_nil;
+  else {
+    vm_thread_t *vm = STk_get_current_vm();
+    register size_t index = sizeof(struct cons_obj) / sizeof(SCM);
+    SCM ptr, start, next = STk_nil;
+    SCM pool = vm->cell_pool[index];
+
+    // Initialize start from a previous call to STk_C_make_list, if possible.
+    // Otherwise call the special GC function
+    ptr = start = pool? pool: STk_must_malloc_many(sizeof(struct cons_obj));
+
+    for (int i=0; i < n; i++) {
+      if (!GC_NEXT(ptr)) {
+        // Enlarge current list chunk by allocatting some new pairs
+        GC_NEXT(ptr) = STk_must_malloc_many(sizeof(struct cons_obj));
+      }
+      next = GC_NEXT(ptr);
+      BOXED_TYPE((struct cons_obj* ) ptr) = tc_cons;
+      BOXED_INFO((struct cons_obj* ) ptr) = 0;
+      CAR((struct cons_obj* ) ptr) = init;
+      CDR((struct cons_obj* ) ptr) = (i < n-1) ? next: STk_nil ;
+      ptr = next;
+    }
+
+    vm->cell_pool[index] = next;
+
+    if (STk_count_allocations)
+      STk_vm_inc_allocs(vm, n * sizeof(struct cons_obj));
+    return start;
+  }
+}
+
+
+
+/* list_type_and_length():
+ *
+ * List checking (proper improper, cyclic) AND length computing.
+ *
+ * If l is:
+ *    1. PROPER LIST: return STk_nil.
+ *    2. CYCLIC LIST: A CONS cell (this is where the cycle starts).
+ *    3. FINITE IMPROPER LIST: The last CDR.
+ *    4. NOT A LIST: NULL.
+ *
+ *   - In cases (1), (2), and (3) the length of the list is returned
+ *     in the len argument.
+ *   - If the list consists of a single cycle, then we guarantee that
+ *    the pointer returned is to the FIRST cell of the list.
+ */
+SCM STk_list_type_and_length(SCM l, int *len)
+{
+  //     About the cycle detecting and copying algorithm:
+  //
+  //     1. Detect cycles using Floyd's algorithm.  The algorithm runs two
+  //        pointers, "fast" and "slow" through the list. Both are placed
+  //        at the CAR, then at each step, slow goes forward one link, and
+  //        fast goes forward two links.
+  //
+  //     2. If there is a cycle:
+  //
+  //        2.i) we position fast back at the CAR and now move the two
+  //             pointers *one* link at each time. The pointers will
+  //             *necessarily meet* exactly *at the beginning of the cycle.
+  //
+  //        2.ii) If there is a cycle, we mark the cell in which it starts
+  //              example, the cycle below starts at C:
+  //
+  //                         +--------------+
+  //                         |              |
+  //                         v              |
+  //               A -> B -> C -> D -> E -> F
+  //
+  //               We keep an extra pointer to C.
+  //
+  //        2.iii) Now we count the number of cells from the beginning (A)
+  //               to the SECOND time we see C (minus one). This is the
+  //               "length" of the list (the size to be allocated to the
+  //               copy).
+  //
+  //     3. If there is no cycle, count the number of elements as usual (but
+  //        allowing for improper lists)
+
+  *len = 0;
+  if (NULLP(l)) return STk_nil; /* Case (1) in function description, specifically
+                                   for the proper list '().*/
+  if (!CONSP(l)) return NULL;  /* Case (4) in function description */
+
+  /* 1. Detect possible cycles using Floyd's algorithm */
+  SCM slow  = l;
+  SCM fast  = l;
+  int cycle = 0;
+  SCM cycle_start;
+  int single_cycle = 0;
+  int allocs = 0;     // # of needed of cells (not significant if we have a cycle)
+
+  while(CONSP(fast) && CONSP(CDR(fast))) {
+    allocs += 2;
+    slow = CDR(slow);
+    fast = CDR(CDR(fast));
+    if(slow == fast) {
+      cycle = 1;
+      break;
+    }
+  }
+
+  if (cycle) {
+    /* 2.i Put fast back in the beginning, and now move slow and
+       fast one link at a time. When they meet, we found the
+       cycle start. */
+    fast = l;
+    while(CDR(slow)!=CDR(fast)){
+      slow = CDR(slow);
+      fast = CDR(fast);
+    }
+
+    /* 2.ii Keep a link to the cell where the cycle starts */
+
+    /* Special case: if slow == fast, then the list is a single cycle,
+       and we'd be counting one more cons cell than necesary. */
+    if (slow == fast)
+      single_cycle = 1;
+
+    cycle_start = CDR(slow);
+
+    /* 2.iii Count the cyclic list size. */
+    slow = l;
+    int passed_cycle = 0;
+    while (1) {
+      (*len)++;
+      if (CDR(slow) == cycle_start) {
+        if (passed_cycle) break;
+        else              passed_cycle = 1;
+      }
+      slow = CDR(slow);
+    }
+
+    /* LEN now has the length of the list to be copied, and we only need to
+       return CDR(slow), which will be what we promised (NIL for proper lists,
+       cycle_start for cyclic lists, or the last-cdr for improper lists.
+       Except that -- if it's a single cycle, we don't want to return the
+       (random) place where slow and fast met. We'll return the start ot the
+       list! */
+    return (single_cycle) ?  l : CDR(slow);
+  } else {
+    /* Not a cycle.
+       If L is a proper list, FAST is the last pair of L or '() depending
+       of the parity of list's length.
+       If L is an improper list, FAST is a dotted pair of an atom depending
+       of the parity of list's length.
+    */
+    if (CONSP(fast)) allocs++;
+    (*len) = allocs;
+    return (CONSP(fast) ? CDR(fast): fast);
+  }
+}
+
+
 SCM STk_argv2list(int argc, SCM *argv)
 {
   SCM res = STk_nil;
@@ -95,7 +306,7 @@ SCM STk_argv2list(int argc, SCM *argv)
 }
 
 
-DEFINE_PRIMITIVE("pair?", pairp, subr1, (SCM x))
+DEFINE_PRIMITIVE("pair?", pairp, subr1, (SCM obj))
 /*
 <doc pair?
  * (pair? obj)
@@ -104,7 +315,7 @@ DEFINE_PRIMITIVE("pair?", pairp, subr1, (SCM x))
 doc>
  */
 {
-  return CONSP(x) ? STk_true : STk_false;
+  return MAKE_BOOLEAN(CONSP(obj));
 }
 
 
@@ -232,7 +443,7 @@ DEFINE_PRIMITIVE("%cxr", cxr, subr2, (SCM l, SCM name))
    * NOTE: using strings (instead of keywords) is less efficient because
    * the char * is at the end of the object. Using symbols is also fast
    * (even a bit faster, don't know why), but it is harder  to detect that
-   * that we can inline when we have (%cxr lst 'daa), because of the quote. 
+   * that we can inline when we have (%cxr lst 'daa), because of the quote.
    */
   if (KEYWORDP(name)) {
     SCM lst   = l;
@@ -278,7 +489,7 @@ doc>
 }
 
 
-DEFINE_PRIMITIVE("list?", listp, subr1, (SCM x))
+DEFINE_PRIMITIVE("list?", listp, subr1, (SCM obj))
 /*
 <doc list?
  * (list? obj)
@@ -296,8 +507,26 @@ DEFINE_PRIMITIVE("list?", listp, subr1, (SCM x))
 doc>
  */
 {
-  return MAKE_BOOLEAN(STk_int_length(x) >= 0);
+  int len;
+  return MAKE_BOOLEAN(NULLP(STk_list_type_and_length(obj, &len)));
 }
+
+/*
+<doc R7RS make-list
+ * (make-list k)
+ * (make-list k fill)
+ *
+ * Returns a newly allocated list of k elements. If a second
+ * argument is given, then each element is initialized to fill .
+ * Otherwise the initial contents of each element is unspecified.
+doc>
+*/
+DEFINE_PRIMITIVE("make-list", make_list, subr12, (SCM n, SCM init)) {
+  if (!INTP(n)) STk_error("bad integer ~s", n);
+  if (!init) init = STk_void;
+  return STk_C_make_list(INT_VAL(n), init);
+}
+
 
 DEFINE_PRIMITIVE("list", list, vsubr, (int argc, SCM * argv))
 /*
@@ -335,10 +564,16 @@ DEFINE_PRIMITIVE("length", list_length, subr1, (SCM l))
 doc>
  */
 {
-  int len = STk_int_length(l);
+  if (NULLP(l)) return MAKE_INT(0);
 
-  if (len >= 0) return MAKE_INT(len);
-  STk_error("length of ~W is not calculable", l);
+  if (!CONSP(l))
+    STk_error("bad list ~s", l);
+  else {
+    int len = STk_int_length(l);
+
+    if (len >= 0) return MAKE_INT(len);
+    STk_error("length of improper list ~W is not calculable", l);
+  }
   return STk_void; /* never reached */
 }
 
@@ -423,13 +658,16 @@ doc>
  */
 DEFINE_PRIMITIVE("reverse", reverse, subr1, (SCM l))
 {
-  SCM p, n = STk_nil;
+  int len;
+  SCM x = STk_list_type_and_length(l, &len);
 
-  for(p=l; !NULLP(p); p=CDR(p)) {
-    if (!CONSP(p)) error_bad_list(l);
-    n = STk_cons(CAR(p), n);
-  }
-  return n;
+  if (!x) error_bad_list(l);
+  if (CONSP(x)) error_circular_list(l);
+  if (!NULLP(x)) error_improper_list(l);
+
+  /* WARNING: do not use STk_list_copy here. It will make STklos enter a loop
+     in some situations, running out of stack space. */
+  return STk_dreverse(simple_list_copy(l, len));
 }
 
 /*
@@ -701,18 +939,134 @@ DEFINE_PRIMITIVE("assoc", assoc, subr23, (SCM obj, SCM alist, SCM cmp))
 
 
 /*
-<doc R7RS list-copy
- * (list-copy obj)
+<doc circular-list?
+ * (circular-list? obj)
  *
- * |list-copy| recursively copies trees of pairs. If |obj| is
- * not a pair, it is returned; otherwise the result is a new pair whose
- * |car| and |cdr| are obtained by calling |list-copy| on
- * the |car| and |cdr| of |obj|, respectively.
+ * Returns |#t| if |obj| is a circular list, and |#f| otherwise.
+ *
+ * @lisp
+ * (define L (list 1 2 3 4))
+ * (set-cdr! (cdddr L) (cdr L))
+ * (circular-list? L)               => #t
+ * (circular-list? 10)              => #f
+ * (circular-list? '#0=(a b . #0#) )=> #t
+ * @end lisp
+doc>
+*/
+DEFINE_PRIMITIVE("circular-list?", circular_listp, subr1, (SCM l))
+{
+  int len;
+  SCM x = STk_list_type_and_length(l, &len);
+
+  return MAKE_BOOLEAN (x && CONSP(x));
+}
+
+/*
+<doc EXT list-deep-copy list-copy
+ * (list-copy obj)
+ * (list-deep-copy obj)
+ *
+ * These procedures copy trees of pairs. |list-copy| will copy the
+ * pairs, but wil not recurse into them for copying; but |list-deep-copy|
+ * will recurse into the structure, so a new tree or association list will
+ * be returned.
+ *
+ * |List-deep-copy| is particularly useful to copy association lists when
+ * one needs the new list items to *not* be |eq?| to the old ones.
+ *
+ * Note that |list-deep-copy| will only recurse into lists, not vectors,
+ * structs and other data structures.
+ *
+ * @lisp
+ * (define X (cons 1 2))
+ * (define y (list X 10))
+ * (eq? y (list-copy y))                  => #f
+ * (eq? (car y) (car (list-copy y)))      => #t
+ * (eq? (car y) (car (list-deep-copy y))) => #f
+ *
+ * (define X '#(1 2))
+ * (define y (list X 10))
+ * (eq? y (list-copy y))                  => #f
+ * (eq? (car y) (car (list-copy y)))      => #t
+ * (eq? (car y) (car (list-deep-copy y))) => #t ; <= didn't recurse into vector
+ * @end lisp
+ *
+ * NOTE: {{rseven}} defines the |list-copy| primitive, but it states that calling
+ * it on a circular list is an error. This is not the case in {{stklos}}.
 doc>
  */
+static SCM list_copy(SCM l, int deep)
+{
+  if (!CONSP(l)) return l;     // non list values and '() too
+
+  int len;
+  SCM last = STk_list_type_and_length(l, &len);
+  SCM cycle_start = last;
+  int cycle = CONSP(last);
+
+  /*
+    1. Allocate the new list.
+
+    2. Copy the elements from the old to the new list.
+
+    3. Adjust the last CDR:
+
+       3.i) If the last CDR of the old list is NIL (proper list), or if
+            it is NOT a CONS pair (list ending with non-nil, but still
+            finite), make the last CDR the same.
+
+       3.ii) If there was a cycle, then make the last CDR of the new
+             list point to the marked cell.
+  */
+
+    /* 1. Allocate the list and copy the CARs */
+    SCM ptr, ptr_res, res = STk_C_make_list(len, STk_void);
+    SCM cycle_start_in_new_list = STk_nil;
+    ptr = l;
+    ptr_res = res;
+
+    if (cycle && l == cycle_start) len--;
+
+    /* 2. Copy. */
+    for (int ctr = 0; ctr < len-1; ctr++) {
+      CAR(ptr_res) = (deep) ? list_copy(CAR(ptr), 1) : CAR(ptr);
+      /* Mark where the cycle start is in the copy: */
+      if (cycle && ptr == cycle_start)
+        cycle_start_in_new_list = ptr_res;
+
+      ptr_res = CDR(ptr_res);
+      ptr = CDR(ptr);
+    }
+
+    /* 3. Adjust last CDR: */
+    CAR(ptr_res) = (deep) ? list_copy(CAR(ptr), 1) : CAR(ptr);
+
+    if (!cycle && (CDR(ptr) == STk_nil || /* No cycle */
+                   !CONSP(CDR(ptr))))     /* Improper list */
+      CDR(ptr_res) = CDR(ptr);
+
+    else if (cycle && l == cycle_start) /* Cycle */
+      CDR(ptr_res) = res;
+
+    else if (cycle && CDR(ptr) == cycle_start) /* Cycle */
+      CDR(ptr_res) = cycle_start_in_new_list;
+
+    else {
+      STk_error("impossible error"); /* ??? */
+    }
+    return res;
+}
+
+
 DEFINE_PRIMITIVE("list-copy", list_copy, subr1, (SCM l))
 {
-  return CONSP(l) ? STk_cons(STk_list_copy(CAR(l)), STk_list_copy(CDR(l))): l;
+  return list_copy(l,0);
+}
+
+
+DEFINE_PRIMITIVE("list-deep-copy", list_deep_copy, subr1, (SCM l))
+{
+  return list_copy(l,1);
 }
 
 
@@ -724,20 +1078,39 @@ DEFINE_PRIMITIVE("list-copy", list_copy, subr1, (SCM l))
 
 
 /*
-<doc EXT pair-mutable?
+<doc EXT pair-immutable! pair-mutable?
  * (pair-mutable? obj)
+ * (pair-immutable! obj)
  *
- * Returns |#t| if |obj| is a mutable pair, otherwise returns |#f|.
+ * |Pair-mutable?| returns |#t| if |obj| is a mutable pair, otherwise
+ * returns |#f|.
+ *
+ * |Pair-immutable!| will turn the pair into an immutable one (the
+ * pair is modified and returned -- no copy is made).
+ *
  * @lisp
- * (pair-mutable? '(1 . 2))    => #f
- * (pair-mutable? (cons 1 2))  => #t
- * (pair-mutable? 12)          => #f
+ * (pair-mutable? '(1 . 2))                     => #f
+ * (pair-mutable? (cons 1 2))                   => #t
+ * (pair-mutable? 12)                           => #f
+ * (pair-mutable? (pair-immutable! (cons 1 2))) => #f
+ *
+ * (define x (list 1 2))
+ * (pair-mutable? x)                            => #t
+ * (eq? x (pair-immutable! x))                  => #t
+ * (pair-mutable? x)                            => #f
  * @end lisp
 doc>
 */
-DEFINE_PRIMITIVE("pair-mutable?", pair_mutable, subr1, (SCM obj))
+DEFINE_PRIMITIVE("pair-mutable?", pair_mutablep, subr1, (SCM obj))
 {
   return MAKE_BOOLEAN(CONSP(obj) && !(BOXED_INFO(obj) & CONS_CONST));
+}
+
+DEFINE_PRIMITIVE("pair-immutable!", pair_immutable, subr1, (SCM obj))
+{
+  if (!CONSP(obj)) STk_error("bad pair ~s", obj);
+  BOXED_INFO(obj) |= CONS_CONST;
+  return STk_void;
 }
 
 
@@ -784,9 +1157,13 @@ doc>
  */
 DEFINE_PRIMITIVE("last-pair", last_pair, subr1, (SCM l))
 {
-  if (!CONSP(l)) error_wrong_type(l);
+  int len;
+  SCM x = STk_list_type_and_length(l, &len);
 
-  while (CONSP(CDR(l)))
+  if (!x || !len) error_bad_list(l);
+  if (CONSP(x)) error_circular_list(l);
+
+  while(--len)
     l = CDR(l);
 
   return l;
@@ -810,19 +1187,39 @@ DEFINE_PRIMITIVE("last-pair", last_pair, subr1, (SCM l))
  * @end lisp
  * An error is signaled if |list| is a constant list.
 doc>
+<doc EXT remove remove!
+ * (remove pred list)
+ * (remove! pred list)
+ *
+ * |Remove| returns |list| without the elements that satisfy predicate |pred|:
+ * @l
+ * The list is not disordered -- elements that appear in the result list occur
+ * in the same order as they occur in the argument list. |Remove!| does the
+ * same job than |remove| by physically modifying its |list| argument
+ * @lisp
+ * (remove even? '(0 7 8 8 43 -4)) => (7 43)
+ * @end lisp
+doc>
  */
-DEFINE_PRIMITIVE("filter", filter, subr2, (SCM pred, SCM list))
+static SCM filter_remove (SCM pred, SCM list, int filter)
 {
   register SCM ptr, l;
   SCM result;
+  int len;
+  SCM x = STk_list_type_and_length(list, &len);
+  int cmp;
+
+  if (!x)        error_bad_list(list);
+  if (CONSP(x))  error_circular_list(list);
+  if (!NULLP(x)) error_improper_list(list);
 
   if (STk_procedurep(pred) != STk_true) error_bad_proc(pred);
-  if (!CONSP(list) && !NULLP(list)) error_bad_list(list);
 
-  for (ptr=l=list, result=STk_nil; !NULLP(l); ) {
-    if (!CONSP(l)) error_bad_list(list);
+  for (ptr=l=list, result=STk_nil; !NULLP(l); l=CDR(l) ) {
+    cmp = (STk_C_apply(pred, 1, CAR(l)) != STk_false); // 1 if in the result
+    if (!filter) cmp = !cmp;                           // invert test when removing
 
-    if (STk_C_apply(pred, 1, CAR(l)) != STk_false) {
+    if (cmp) {
       if (NULLP(result)) {
         NEWCELL(result, cons);
         ptr = result;
@@ -834,24 +1231,41 @@ DEFINE_PRIMITIVE("filter", filter, subr2, (SCM pred, SCM list))
       CAR(ptr) = CAR(l);
       CDR(ptr) = STk_nil;
     }
-    if ((l=CDR(l)) == list) error_circular_list(list);
-  }
+ }
   return result;
 }
 
-
-DEFINE_PRIMITIVE("filter!", dfilter, subr2, (SCM pred, SCM list))
+DEFINE_PRIMITIVE("filter", filter, subr2, (SCM pred, SCM list))
 {
-  SCM previous, l, start=list;
+  return filter_remove(pred, list, 1);
+}
+
+DEFINE_PRIMITIVE("remove", remove, subr2, (SCM pred, SCM list))
+{
+  return filter_remove(pred, list, 0);
+}
+
+/* -------------------------------------------------- */
+
+static SCM dfilter_remove (SCM pred, SCM list, int filter)
+{
+  SCM previous, l;
+  int len;
+  SCM x = STk_list_type_and_length(list, &len);
+  int cmp;
+
+  if (!x)        error_bad_list(list);
+  if (CONSP(x))  error_circular_list(list);
+  if (!NULLP(x)) error_improper_list(list);
 
   if (STk_procedurep(pred) != STk_true) error_bad_proc(pred);
-  if (!CONSP(list) && !NULLP(list)) error_bad_list(list);
 
-  for (previous=STk_nil, l=list; !NULLP(l); ) {
-    if (!CONSP(l)) error_bad_list(list);
+  for (previous=STk_nil, l=list; !NULLP(l); l=CDR(l) ) {
     if (BOXED_INFO(l) & CONS_CONST) error_const_cell(l);
+    cmp = (STk_C_apply(pred, 1, CAR(l)) == STk_false); // 1 if in the result
+    if (!filter) cmp = !cmp;                           // invert test when removing
 
-    if (STk_C_apply(pred, 1, CAR(l)) == STk_false) {
+    if (cmp) {
       if (previous == STk_nil)
         list = CDR(list);
       else
@@ -859,9 +1273,18 @@ DEFINE_PRIMITIVE("filter!", dfilter, subr2, (SCM pred, SCM list))
     } else {
       previous = l;
     }
-    if ((l=CDR(l)) == start) error_circular_list(list);
   }
   return list;
+}
+
+DEFINE_PRIMITIVE("filter!", dfilter, subr2, (SCM pred, SCM list))
+{
+  return dfilter_remove(pred, list, 1);
+}
+
+DEFINE_PRIMITIVE("remove!", dremove, subr2, (SCM pred, SCM list))
+{
+  return dfilter_remove(pred, list, 0);
 }
 
 /*
@@ -981,7 +1404,157 @@ SCM STk_int_assq(SCM obj, SCM alist)
   return STk_false;
 }
 
+/*
+<doc EXT every
+ * (every pred list1 list2 ...)
+ *
+ * |every| applies the predicate |pred| across the lists, returning true if
+ * the predicate returns true on every application.
+ * @l
+ * If there are n list arguments |list1| ... |listn|, then |pred| must be
+ * a procedure taking n arguments and returning a boolean result.
+ * @l
+ * |every| applies pred to the first elements of the |listi| parameters. If
+ * this application returns false, every immediately returns `#f`.
+ * Otherwise, it iterates, applying |pred| to the second elements of the |listi|
+ * parameters, then the third, and so forth. The iteration stops when a
+ * false value is produced or one of the lists runs out of values.
+ * In the latter case, |every| returns the true value produced by its final
+ * application of pred. The application of pred to the last element of the
+ * lists is a tail call.
+ * @l
+ * If one of the |listi| has no elements, |every| simply returns `#t`.
+ * @l
+ * Like |any|, |every|'s name does not end with a question mark -- this is to
+ * indicate that it does not return a simple boolean (`#t` or `#f`), but a
+ * general value.
+doc>
+<doc EXT any
+ * (any pred list1 list2 ...)
+ *
+ * |any| applies the predicate across the lists, returning true if the
+ * predicate returns true on any application.
+ *
+ * If there are n list arguments |list1| ... |listn|, then |pred| must be
+ * a procedure taking n arguments.
+ *
+ * |any| applies |pred| to the first elements of the |listi| parameters. If
+ * this application returns a true value, |any| immediately returns that value.
+ * Otherwise, it iterates, applying |pred| to the second elements of the |listi|
+ * parameters, then the third, and so forth. The iteration stops when a true
+ * value is produced or one of the lists runs out of values; in the latter case,
+ * any returns `#f`. The application of |pred| to the last element of the
+ * lists is a tail call.
+ *
+ * Like |every|, |any|'s name does not end with a question mark -- this is
+ * to indicate that it does not return a simple boolean (`#t` or `#f`), but
+ * a general value.
+ *
+ * @lisp
+ * (any integer? '(a 3 b 2.7))   => #t
+ * (any integer? '(a 3.1 b 2.7)) => #f
+ * (any < '(3 1 4 1 5)
+ *        '(2 7 1 8 2))          => #t
+ * @end lisp
+doc>
+*/
 
+/* any_every does the work for the any and every procedures.  When the
+   argument 'any' is non-zero, it does any; when it's zero, it does every.
+   *argv is the list of lists, received from the Scheme vsubr procedure
+   any/every; n is the number of lists.
+*/
+static SCM any_every(SCM pred, SCM *argv, int n, int any)
+{
+  SCM *argv_ptr = argv;
+  SCM res = any ? STk_false : STk_true;
+  SCM lists_ptr;
+
+  if (STk_procedurep(pred) != STk_true) error_bad_proc(pred);
+
+  /* Check the list arguments. If there is any NULL list, we can return
+     already. If there are any non-lists, we signal an error. */
+  for (int i=0; i<n; i++, argv_ptr--) {
+    if (!CONSP(*argv_ptr)) {
+      if (NULLP(*argv_ptr))  return res;
+      else                   error_bad_list(*argv_ptr);
+    }
+  }
+
+  /* FAST PATH n = 1 */
+  if (n == 1) {
+    /* *argv is the ONLY list that needs to be used. */
+    for (lists_ptr = *argv; CONSP(lists_ptr);  lists_ptr = CDR(lists_ptr)) {
+      res = STk_C_apply(pred,1,CAR(lists_ptr));
+      if (any   && res != STk_false) return res;
+      if (!any  && res == STk_false) return STk_false;
+    }
+    if (!NULLP(lists_ptr)) error_bad_list(*argv);
+  } else {
+    /* cars is a list with the cars from the given lists; and we'll keep
+       moving forward through the lists, updating each element in cars, using
+       cars_ptr. */
+    SCM cars = STk_C_make_list(n, STk_false);
+    SCM cars_ptr;
+    int i, stop=0;
+
+
+    /* Make a list of lists and copy the lists in argv into it */
+    SCM l = STk_C_make_list(n, STk_false);
+    lists_ptr = l;
+    argv_ptr = argv;
+    for (int i=0; i<n; i++) {
+      CAR(lists_ptr) = *argv_ptr--;
+      lists_ptr=CDR(lists_ptr);
+    }
+
+    /* Now l is a list of lists, similar to the argument given to any/every,
+       but we'll use it as a multi-pointer through thte lists. */
+    while (!stop) {
+      /* Load arguments into cars */
+      lists_ptr = l;
+      cars_ptr  = cars;
+      for(i=0; i<n; i++) {
+        /* When one of thet lists is over, stop.
+           And if it's improper, signal an error. */
+        if (!CONSP(CAR(lists_ptr))) {
+          /* Do not allow improper lists... SRFI-116 wants this: */
+          if (!NULLP(CAR(lists_ptr))) error_bad_list(l);
+          stop = 1;
+          break;
+        }
+        /* Load the next argument from the list of lists: */
+        CAR(cars_ptr) = CAR(CAR(lists_ptr));
+        cars_ptr = CDR(cars_ptr);             /* advance cars pointer */
+
+        /* and advance the pointers: */
+        CAR(lists_ptr) = CDR(CAR(lists_ptr)); /* of this (i-th) list  */
+        lists_ptr = CDR(lists_ptr);           /* of the list of lists */
+      }
+
+      if (!stop) {
+        /* The heart of it all is here: */
+        res = STk_C_apply_list(pred, cars);
+        if (any   && res != STk_false) return res;
+        if (!any  && res == STk_false) return STk_false;
+      }
+    }
+  }
+  return res;
+}
+
+DEFINE_PRIMITIVE("any", any, vsubr, (int argc, SCM *argv))
+{
+  verify_at_least_2_args(argc);
+  return any_every(*argv, argv-1, argc-1, 1);
+}
+
+
+DEFINE_PRIMITIVE("every", every, vsubr, (int argc, SCM *argv))
+{
+  verify_at_least_2_args(argc);
+  return any_every(*argv, argv-1, argc-1, 0);
+}
 
 /* ======================================================================
  *
@@ -1048,8 +1621,6 @@ DEFINE_PRIMITIVE("%epair-position", epair_position, subr1, (SCM obj))
   return STk_void; /* never reached */
 }
 
-
-
 int STk_init_list(void)
 {
   ADD_PRIMITIVE(pairp);
@@ -1061,6 +1632,7 @@ int STk_init_list(void)
   ADD_PRIMITIVE(cxr);
   ADD_PRIMITIVE(nullp);
   ADD_PRIMITIVE(listp);
+  ADD_PRIMITIVE(make_list);
   ADD_PRIMITIVE(list);
   ADD_PRIMITIVE(list_length);
   ADD_PRIMITIVE(append);
@@ -1074,15 +1646,23 @@ int STk_init_list(void)
   ADD_PRIMITIVE(assq);
   ADD_PRIMITIVE(assv);
   ADD_PRIMITIVE(assoc);
+  ADD_PRIMITIVE(circular_listp);
   ADD_PRIMITIVE(list_copy);
+  ADD_PRIMITIVE(list_deep_copy);
 
-  ADD_PRIMITIVE(pair_mutable);
+  ADD_PRIMITIVE(pair_mutablep);
+  ADD_PRIMITIVE(pair_immutable);
   ADD_PRIMITIVE(list_star);
   ADD_PRIMITIVE(last_pair);
   ADD_PRIMITIVE(filter);
+  ADD_PRIMITIVE(remove);
+  ADD_PRIMITIVE(dremove);
   ADD_PRIMITIVE(dfilter);
   ADD_PRIMITIVE(dappend);
   ADD_PRIMITIVE(dreverse);
+
+  ADD_PRIMITIVE(any);
+  ADD_PRIMITIVE(every);
 
   ADD_PRIMITIVE(epairp);
   ADD_PRIMITIVE(epair_file);

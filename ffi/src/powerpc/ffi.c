@@ -1,6 +1,6 @@
 /* -----------------------------------------------------------------------
    ffi.c - Copyright (C) 2013 IBM
-           Copyright (C) 2011 Anthony Green
+           Copyright (C) 2011, 2026 Anthony Green
            Copyright (C) 2011 Kyle Moffett
            Copyright (C) 2008 Red Hat, Inc
            Copyright (C) 2007, 2008 Free Software Foundation, Inc
@@ -31,6 +31,8 @@
 #include "ffi.h"
 #include "ffi_common.h"
 #include "ffi_powerpc.h"
+#include "internal.h"
+#include <tramp.h>
 
 #if HAVE_LONG_DOUBLE_VARIANT
 /* Adjust ffi_type_longdouble.  */
@@ -45,6 +47,21 @@ ffi_prep_types (ffi_abi abi)
 #  endif
 # endif
 }
+
+# if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+/* Return the size ffi_prep_types gives long double for ABI.  A cif
+   keeps its ABI, whereas ffi_type_longdouble changes again whenever a
+   cif is prepared for the other long double width.  */
+size_t FFI_HIDDEN
+ffi_long_double_size (ffi_abi abi)
+{
+#  ifdef POWERPC64
+  return (abi & (FFI_LINUX | FFI_LINUX_LONG_DOUBLE_128)) == FFI_LINUX ? 8 : 16;
+#  else
+  return (abi & (FFI_SYSV | FFI_SYSV_LONG_DOUBLE_128)) == FFI_SYSV ? 8 : 16;
+#  endif
+}
+# endif
 #endif
 
 /* Perform machine dependent cif processing */
@@ -112,6 +129,35 @@ ffi_call_int (ffi_cif *cif,
   if (rvalue && ecif.rvalue == smst_buffer)
     {
       unsigned int rsize = cif->rtype->size;
+#if defined (FFI_TARGET_HAS_COMPLEX_TYPE) && defined (POWERPC64)
+# if FFI_TYPE_LONGDOUBLE != FFI_TYPE_DOUBLE
+      /* ffi_type_complex_longdouble is resized by ffi_prep_types_linux64
+	 for the abi of whichever ffi_prep_cif ran last, which need not be
+	 this cif's.  Take the width from this cif's abi, as the return
+	 flags were: real and imaginary halves of 8 or 16 bytes each.  */
+      if (cif->rtype->type == FFI_TYPE_COMPLEX
+	  && cif->rtype->elements[0]->type == FFI_TYPE_LONGDOUBLE)
+	rsize = (cif->abi & FFI_LINUX_LONG_DOUBLE_128) != 0 ? 32 : 16;
+# endif
+      /* Integer-typed _Complex: the .Lsmall_struct return path stored
+	 r3 at buffer offset 0 and r4 at offset 8.  Extract one inner-
+	 sized half from each slot — right-justified on BE, low-address
+	 on LE — and lay them out as the natural packed complex value
+	 the caller expects (real@0, imag@hsize).  */
+      if (cif->rtype->type == FFI_TYPE_COMPLEX
+	  && (cif->flags & (FLAG_RETURNS_FP | FLAG_RETURNS_VEC)) == 0)
+	{
+	  size_t hsize = cif->rtype->elements[0]->size;
+#ifndef __LITTLE_ENDIAN__
+	  size_t off = 8 - hsize;
+#else
+	  size_t off = 0;
+#endif
+	  memcpy ((char *) rvalue,         (char *) smst_buffer + off, hsize);
+	  memcpy ((char *) rvalue + hsize, (char *) smst_buffer + 8 + off, hsize);
+	}
+      else
+#endif
 #ifndef __LITTLE_ENDIAN__
       /* The SYSV ABI returns a structure of up to 4 bytes in size
 	 left-padded in r3.  */
@@ -173,3 +219,21 @@ ffi_prep_go_closure (ffi_go_closure *closure,
   closure->fun = fun;
   return FFI_OK;
 }
+
+/* Static trampolines cannot be used with function descriptors (64-bit
+   ELFv1): a pointer to a closure must point to a descriptor, which is
+   data that the caller reads, not code in the trampoline table.  Leave
+   ffi_tramp_arch undefined there, so that tramp.c reports static
+   trampolines as unsupported and closures keep using the descriptor
+   written by ffi_prep_closure_loc_linux64.  */
+#if defined (FFI_EXEC_STATIC_TRAMP) \
+    && !(defined (POWERPC64) && (!defined (_CALL_ELF) || _CALL_ELF != 2))
+void *
+ffi_tramp_arch (size_t *tramp_size, size_t *map_size)
+{
+  extern void *trampoline_code_table;
+  *tramp_size = PPC_TRAMP_SIZE;
+  *map_size = PPC_TRAMP_MAP_SIZE;
+  return &trampoline_code_table;
+}
+#endif

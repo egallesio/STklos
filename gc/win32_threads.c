@@ -4,7 +4,7 @@
  * Copyright (c) 1998 by Fergus Henderson.  All rights reserved.
  * Copyright (c) 2000-2008 by Hewlett-Packard Development Company.
  * All rights reserved.
- * Copyright (c) 2008-2021 Ivan Maidanski
+ * Copyright (c) 2008-2025 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -44,7 +44,7 @@
 #undef _endthreadex
 
 #ifdef GC_PTHREADS
-# include <errno.h> /* for EAGAIN */
+# include <errno.h> /* for EINTR */
 
  /* Cygwin-specific forward decls */
 # undef pthread_create
@@ -63,6 +63,12 @@
 #   include <unistd.h>
 # endif
 
+# ifdef EMULATE_PTHREAD_SEMAPHORE
+#   include "private/darwin_semaphore.h"
+# else
+#   include <semaphore.h>
+# endif
+
 #elif !defined(MSWINCE)
 # include <process.h>  /* For _beginthreadex, _endthreadex */
 # include <errno.h> /* for errno, EAGAIN */
@@ -77,7 +83,16 @@ static ptr_t copy_ptr_regs(word *regs, const CONTEXT *pcontext);
 # else
 #   define PUSHED_REGS_COUNT 7
 # endif
-#elif defined(X86_64) || defined(SHx)
+#elif defined(X86_64)
+# ifdef XMM_CANT_STORE_PTRS
+    /* If pointers can't be located in Xmm registers.   */
+#   define PUSHED_REGS_COUNT 15
+# else
+    /* gcc-13 may store pointers into SIMD registers when       */
+    /* certain compiler optimizations are enabled.              */
+#   define PUSHED_REGS_COUNT (15+32)
+# endif
+#elif defined(SHx)
 # define PUSHED_REGS_COUNT 15
 #elif defined(ARM32)
 # define PUSHED_REGS_COUNT 13
@@ -142,7 +157,7 @@ static ptr_t copy_ptr_regs(word *regs, const CONTEXT *pcontext);
 #endif /* GC_NO_THREADS_DISCOVERY */
 
 /* We have two versions of the thread table.  Which one */
-/* we us depends on whether or not GC_win32_dll_threads */
+/* we use depends on whether GC_win32_dll_threads       */
 /* is set.  Note that before initialization, we don't   */
 /* add any entries to either table, even if DllMain is  */
 /* called.  The main thread will be added on            */
@@ -271,8 +286,19 @@ struct GC_Thread_Rep {
 #   define KNOWN_FINISHED(t) 0
 # endif
 
+# ifndef GC_NO_THREADS_DISCOVERY
+    /* Thread should be deleted by GC_start_world().  It is OK not to   */
+    /* scan the stack of the thread.  Could be set to TRUE only when    */
+    /* holding GC_dll_main_detach_thread_lock.                          */
+    GC_bool pending_delete_thread;
+# endif
+
 # ifdef THREAD_LOCAL_ALLOC
     struct thread_local_freelists tlfs;
+# endif
+
+# if defined(WOW64_THREAD_CONTEXT_WORKAROUND) && defined(MSWINRT_FLAVOR)
+    PNT_TIB tib;
 # endif
 
 # ifdef RETRY_GET_THREAD_CONTEXT
@@ -287,14 +313,33 @@ struct GC_Thread_Rep {
 typedef struct GC_Thread_Rep * GC_thread;
 typedef volatile struct GC_Thread_Rep * GC_vthread;
 
-#ifndef GC_NO_THREADS_DISCOVERY
-  STATIC DWORD GC_main_thread = 0;
+STATIC DWORD GC_main_thread;
 
+#ifndef GC_NO_THREADS_DISCOVERY
   /* We track thread attachments while the world is supposed to be      */
   /* stopped.  Unfortunately, we cannot stop them from starting, since  */
   /* blocking in DllMain seems to cause the world to deadlock.  Thus,   */
   /* we have to recover if we notice this in the middle of marking.     */
   STATIC volatile AO_t GC_attached_thread = FALSE;
+
+  /* A short "critical section" to avoid a race between CloseHandle     */
+  /* (when a thread is detached by GC_DllMain()) and                    */
+  /* SuspendThread/ResumeThread.  Specifically, it is used to update    */
+  /* and check several variables consistently: GC_please_stop,          */
+  /* GC_has_pending_delete_threads, t->pending_delete_thread and        */
+  /* t->stack_base.  Note: do not use it while any thread is suspended! */
+# define DETACH_THREAD_LOCK() \
+      do { \
+        if (EXPECT(AO_test_and_set_acquire(&GC_dll_main_detach_thread_lock) \
+                   == AO_TS_CLEAR, TRUE)) \
+          break; \
+        Sleep(0); /* yield */ \
+      } while (TRUE)
+# define DETACH_THREAD_UNLOCK() AO_CLEAR(&GC_dll_main_detach_thread_lock)
+  STATIC volatile AO_TS_t GC_dll_main_detach_thread_lock = AO_TS_CLEAR;
+
+  /* An indicator that some threads have pending_delete_thread set.     */
+  STATIC GC_bool GC_has_pending_delete_threads = FALSE;
 
   /* We assumed that volatile ==> memory ordering, at least among       */
   /* volatiles.  This code should consistently use atomic_ops.          */
@@ -304,7 +349,7 @@ typedef volatile struct GC_Thread_Rep * GC_vthread;
 #endif /* GC_NO_THREADS_DISCOVERY && GC_ASSERTIONS */
 
 #if defined(WRAP_MARK_SOME) && !defined(GC_PTHREADS)
-  /* Return TRUE if an thread was attached since we last asked or */
+  /* Return TRUE if a thread was attached since we last asked or  */
   /* since GC_attached_thread was explicitly reset.               */
   GC_INNER GC_bool GC_started_thread_while_stopped(void)
   {
@@ -416,12 +461,13 @@ GC_INLINE void GC_record_stack_base(GC_vthread me,
 /* GC_win32_dll_threads is set.  Always called from the thread being    */
 /* added.  If GC_win32_dll_threads is not set, we already hold the      */
 /* allocation lock except possibly during single-threaded startup code. */
+/* Does not initialize thread local free lists.                         */
 STATIC GC_thread GC_register_my_thread_inner(const struct GC_stack_base *sb,
                                              DWORD thread_id)
 {
   GC_vthread me;
 
-  /* The following should be a no-op according to the win32     */
+  /* The following should be a no-op according to the Win32     */
   /* documentation.  There is empirical evidence that it        */
   /* isn't.             - HB                                    */
 # if defined(MPROTECT_VDB) && !defined(CYGWIN32)
@@ -445,7 +491,7 @@ STATIC GC_thread GC_register_my_thread_inner(const struct GC_stack_base *sb,
       /* It has been claimed that DllMain is really only executed with  */
       /* a particular system lock held, and thus careful use of locking */
       /* around code that doesn't call back into the system libraries   */
-      /* might be OK.  But this hasn't been tested across all win32     */
+      /* might be OK.  But this has not been tested across all Win32    */
       /* variants.                                                      */
       for (i = 0;
            InterlockedExchange(&dll_thread_table[i].tm.long_in_use, 1) != 0;
@@ -455,8 +501,8 @@ STATIC GC_thread GC_register_my_thread_inner(const struct GC_stack_base *sb,
         /* InterlockedExchange is supposed to be replaced by            */
         /* InterlockedExchangePointer, but that's not really what I     */
         /* want here.                                                   */
-        /* FIXME: We should eventually declare Win95 dead and use AO_   */
-        /* primitives here.                                             */
+        /* FIXME: We should eventually declare Windows 95 dead and use  */
+        /* AO_ primitives here.                                         */
         if (i == MAX_THREADS - 1)
           ABORT("Too many threads");
       }
@@ -474,6 +520,7 @@ STATIC GC_thread GC_register_my_thread_inner(const struct GC_stack_base *sb,
         GC_max_thread_index = MAX_THREADS - 1;
       }
       me = dll_thread_table + i;
+      GC_ASSERT(!(me -> pending_delete_thread));
     } else
 # endif
   /* else */ /* Not using DllMain */ {
@@ -499,6 +546,12 @@ STATIC GC_thread GC_register_my_thread_inner(const struct GC_stack_base *sb,
                    ": errcode= 0x%X", (unsigned)GetLastError());
     }
 # endif
+# if defined(WOW64_THREAD_CONTEXT_WORKAROUND) && defined(MSWINRT_FLAVOR)
+    /* Lookup TIB value via a call to NtCurrentTeb() on thread          */
+    /* registration rather than calling GetThreadSelectorEntry() which  */
+    /* is not available on UWP.                                         */
+    me -> tib = (PNT_TIB)NtCurrentTeb();
+# endif
   me -> last_stack_min = ADDR_LIMIT;
   GC_record_stack_base(me, sb);
   /* Up until this point, GC_push_all_stacks considers this thread      */
@@ -506,9 +559,6 @@ STATIC GC_thread GC_register_my_thread_inner(const struct GC_stack_base *sb,
   /* Up until this point, this entry is viewed as reserved but invalid  */
   /* by GC_delete_thread.                                               */
   me -> id = thread_id;
-# if defined(THREAD_LOCAL_ALLOC)
-    GC_init_thread_local((GC_tlfs)(&(me->tlfs)));
-# endif
 # ifndef GC_NO_THREADS_DISCOVERY
     if (GC_win32_dll_threads) {
       if (GC_please_stop) {
@@ -602,7 +652,8 @@ STATIC GC_thread GC_lookup_thread_inner(DWORD thread_id)
       /* We are inside another GC_invoke_finalizers().          */
       /* Skip some implicitly-called GC_invoke_finalizers()     */
       /* depending on the nesting (recursion) level.            */
-      if (++me->finalizer_skipped < (1U << nesting_level)) return NULL;
+      if ((unsigned)(++me->finalizer_skipped) < (1U << nesting_level))
+        return NULL;
       me->finalizer_skipped = 0;
     }
     me->finalizer_nested = (unsigned char)(nesting_level + 1);
@@ -634,7 +685,7 @@ GC_API int GC_CALL GC_thread_is_registered(void)
     LOCK();
     me = GC_lookup_thread_inner(thread_id);
     UNLOCK();
-    return me != NULL;
+    return me != NULL && !KNOWN_FINISHED(me);
 }
 
 GC_API void GC_CALL GC_register_altstack(void *stack GC_ATTR_UNUSED,
@@ -674,7 +725,7 @@ GC_API void GC_CALL GC_register_altstack(void *stack GC_ATTR_UNUSED,
 
 /* If a thread has been joined, but we have not yet             */
 /* been notified, then there may be more than one thread        */
-/* in the table with the same win32 id.                         */
+/* in the table with the same Win32 thread id.                  */
 /* This is OK, but we need a way to delete a specific one.      */
 /* Assumes we hold the allocation lock unless                   */
 /* GC_win32_dll_threads is set.  Does not actually free         */
@@ -689,8 +740,6 @@ STATIC void GC_delete_gc_thread_no_free(GC_vthread t)
 # ifndef GC_NO_THREADS_DISCOVERY
     if (GC_win32_dll_threads) {
       /* This is intended to be lock-free.                              */
-      /* It is either called synchronously from the thread being        */
-      /* deleted, or by the joining thread.                             */
       /* In this branch asynchronous changes to (*t) are possible.      */
       /* It's not allowed to call GC_printf (and the friends) here,     */
       /* see GC_stop_world() for the information.                       */
@@ -737,7 +786,7 @@ STATIC void GC_delete_thread(DWORD id)
     GC_vthread t = GC_lookup_thread_inner(id);
 
     if (0 == t) {
-      WARN("Removing nonexistent thread, id= %" WARN_PRIdPTR "\n", id);
+      WARN("Removing nonexistent thread, id= %" WARN_PRIuPTR "\n", id);
     } else {
       GC_delete_gc_thread_no_free(t);
     }
@@ -799,8 +848,8 @@ GC_API int GC_CALL GC_register_my_thread(const struct GC_stack_base *sb)
   LOCK();
   me = GC_lookup_thread_inner(thread_id);
   if (me == 0) {
+    me = GC_register_my_thread_inner(sb, thread_id);
 #   ifdef GC_PTHREADS
-      me = GC_register_my_thread_inner(sb, thread_id);
 #     if defined(CPPCHECK)
         GC_noop1(me->flags);
 #     endif
@@ -808,26 +857,25 @@ GC_API int GC_CALL GC_register_my_thread(const struct GC_stack_base *sb)
           /* Treat as detached, since we do not need to worry about     */
           /* pointer results.                                           */
 #   else
-      GC_register_my_thread_inner(sb, thread_id);
+      (void)me;
 #   endif
-    UNLOCK();
-    return GC_SUCCESS;
   } else
 #   ifdef GC_PTHREADS
       /* else */ if ((me -> flags & FINISHED) != 0) {
         GC_record_stack_base(me, sb);
         me -> flags &= ~FINISHED; /* but not DETACHED */
-#       ifdef THREAD_LOCAL_ALLOC
-          GC_init_thread_local((GC_tlfs)(&me->tlfs));
-#       endif
-        UNLOCK();
-        return GC_SUCCESS;
       } else
 #   endif
   /* else */ {
     UNLOCK();
     return GC_DUPLICATE;
   }
+
+# ifdef THREAD_LOCAL_ALLOC
+    GC_init_thread_local(&me->tlfs);
+# endif
+  UNLOCK();
+  return GC_SUCCESS;
 }
 
 #ifdef GC_DISABLE_INCREMENTAL
@@ -1058,7 +1106,7 @@ GC_API void * GC_CALL GC_get_my_stackbottom(struct GC_stack_base *sb)
 #ifdef GC_PTHREADS
 
   /* A quick-and-dirty cache of the mapping between pthread_t   */
-  /* and win32 thread id.                                       */
+  /* and Win32 thread id.                                       */
 # define PTHREAD_MAP_SIZE 512
   DWORD GC_pthread_map_cache[PTHREAD_MAP_SIZE] = {0};
 # define PTHREAD_MAP_INDEX(pthread_id) \
@@ -1084,7 +1132,7 @@ GC_API void * GC_CALL GC_get_my_stackbottom(struct GC_stack_base *sb)
 
         for (i = 0; i <= my_max &&
                     (!AO_load_acquire(&dll_thread_table[i].tm.in_use)
-                    || THREAD_EQUAL(dll_thread_table[i].pthread_id, id));
+                     || !THREAD_EQUAL(dll_thread_table[i].pthread_id, id));
                     /* Must still be in_use, since nobody else can      */
                     /* store our thread_id.                             */
              i++) {
@@ -1157,8 +1205,10 @@ GC_API void * GC_CALL GC_get_my_stackbottom(struct GC_stack_base *sb)
         GC_threads[hv] = NULL;
       }
 
+      if (NULL == me)
+        return; /* fork() is called from an unregistered thread */
+
       /* Put "me" back to GC_threads.   */
-      GC_ASSERT(me != NULL);
       thread_id = GetCurrentThreadId(); /* differs from that in parent */
       GC_threads[THREAD_TABLE_INDEX(thread_id)] = me;
 
@@ -1175,10 +1225,19 @@ GC_API void * GC_CALL GC_get_my_stackbottom(struct GC_stack_base *sb)
 #     if defined(THREAD_LOCAL_ALLOC) && !defined(USE_CUSTOM_SPECIFIC)
         /* For Cygwin, we need to re-assign thread-local pointer to     */
         /* 'tlfs' (it is OK to call GC_destroy_thread_local and         */
-        /* GC_free_internal before this action).                        */
+        /* GC_free_inner before this action).                           */
         if (GC_setspecific(GC_thread_key, &me->tlfs) != 0)
           ABORT("GC_setspecific failed (in child)");
 #     endif
+    }
+
+    /* Same as GC_thread_is_registered() but assumes the allocator lock */
+    /* is held.                                                         */
+    static GC_bool is_thread_registered_inner(void)
+    {
+      GC_thread me = GC_lookup_thread_inner(GetCurrentThreadId());
+
+      return me != NULL && !KNOWN_FINISHED(me);
     }
 
     static void fork_prepare_proc(void)
@@ -1188,7 +1247,10 @@ GC_API void * GC_CALL GC_get_my_stackbottom(struct GC_stack_base *sb)
         if (GC_parallel)
           GC_wait_for_reclaim();
 #     endif
-      GC_wait_for_gc_completion(TRUE);
+      if (is_thread_registered_inner()) {
+        /* fork() is called from a thread registered in the collector. */
+        GC_wait_for_gc_completion(TRUE);
+      }
 #     ifdef PARALLEL_MARK
         if (GC_parallel)
           GC_acquire_mark_lock();
@@ -1253,7 +1315,7 @@ void GC_push_thread_structures(void)
     } else
 # endif
   /* else */ {
-    GC_PUSH_ALL_SYM(GC_threads);
+    GC_push_all(&GC_threads, (ptr_t)(&GC_threads) + sizeof(GC_threads));
   }
 # if defined(THREAD_LOCAL_ALLOC) && defined(USE_CUSTOM_SPECIFIC)
     GC_PUSH_ALL_SYM(GC_thread_key);
@@ -1267,14 +1329,17 @@ void GC_push_thread_structures(void)
 #   define CONTEXT_EXCEPTION_REQUEST   0x40000000
 #   define CONTEXT_EXCEPTION_REPORTING 0x80000000
 # endif
-  static BOOL isWow64;  /* Is running 32-bit code on Win64?     */
+  static GC_bool isWow64; /* Is running 32-bit code on Win64?   */
 # define GET_THREAD_CONTEXT_FLAGS (isWow64 \
                         ? CONTEXT_INTEGER | CONTEXT_CONTROL \
                           | CONTEXT_EXCEPTION_REQUEST | CONTEXT_SEGMENTS \
                         : CONTEXT_INTEGER | CONTEXT_CONTROL)
-#else
+#elif defined(I386) || defined(XMM_CANT_STORE_PTRS)
 # define GET_THREAD_CONTEXT_FLAGS (CONTEXT_INTEGER | CONTEXT_CONTROL)
-#endif /* !WOW64_THREAD_CONTEXT_WORKAROUND */
+#else
+# define GET_THREAD_CONTEXT_FLAGS (CONTEXT_INTEGER | CONTEXT_CONTROL \
+                                   | CONTEXT_FLOATING_POINT)
+#endif /* !WOW64_THREAD_CONTEXT_WORKAROUND && !I386 */
 
 /* Suspend the given thread, if it's still active.      */
 STATIC void GC_suspend(GC_thread t)
@@ -1300,8 +1365,11 @@ STATIC void GC_suspend(GC_thread t)
       Sleep(10); /* in millis */
       GC_acquire_dirty_lock();
     }
-# elif defined(RETRY_GET_THREAD_CONTEXT)
-    for (retry_cnt = 0;;) {
+# else
+#   ifdef RETRY_GET_THREAD_CONTEXT
+      for (retry_cnt = 0;;)
+#   endif
+    {
       /* Apparently the Windows 95 GetOpenFileName call creates         */
       /* a thread that does not properly get cleaned up, and            */
       /* SuspendThread on its descriptor may provoke a crash.           */
@@ -1312,52 +1380,58 @@ STATIC void GC_suspend(GC_thread t)
         GC_release_dirty_lock();
 #       ifdef GC_PTHREADS
           t -> stack_base = 0; /* prevent stack from being pushed */
-#       else
-          /* This breaks pthread_join on Cygwin, which is guaranteed to */
+          /* GC_delete_gc_thread_no_free() call here would break        */
+          /* pthread_join on Cygwin, as pthread_join is guaranteed to   */
           /* only see user threads.                                     */
-          GC_ASSERT(GC_win32_dll_threads);
-          GC_delete_gc_thread_no_free(t);
+#       else
+#         ifndef GC_NO_THREADS_DISCOVERY
+            if (GC_win32_dll_threads) {
+              /* pending_delete_thread might already be set (or be      */
+              /* about to) by GC_DllMain().  And, DETACH_THREAD_LOCK()  */
+              /* cannot be used here.  Thus, we ensure                  */
+              /* pending_delete_thread is set instead of deleting the   */
+              /* thread now.  It is OK if there is a race with          */
+              /* GC_DllMain() in setting the flags.                     */
+              GC_has_pending_delete_threads = TRUE;
+              t -> pending_delete_thread = TRUE;
+            } else
+#         endif
+          /* else */ {
+            GC_delete_gc_thread_no_free(t);
+          }
 #       endif
         return;
       }
 
-      if (SuspendThread(t->handle) != (DWORD)-1) {
-        CONTEXT context;
+#     ifndef RETRY_GET_THREAD_CONTEXT
+        if (SuspendThread(t -> handle) == (DWORD)-1)
+          ABORT("SuspendThread failed");
+#     else
+        if (SuspendThread(t->handle) != (DWORD)-1) {
+          CONTEXT context;
 
-        context.ContextFlags = GET_THREAD_CONTEXT_FLAGS;
-        if (GetThreadContext(t->handle, &context)) {
-          /* TODO: WoW64 extra workaround: if CONTEXT_EXCEPTION_ACTIVE  */
-          /* then Sleep(1) and retry.                                   */
-          t->context_sp = copy_ptr_regs(t->context_regs, &context);
-          break; /* success; the context pointer registers are saved */
+          context.ContextFlags = GET_THREAD_CONTEXT_FLAGS;
+          if (GetThreadContext(t->handle, &context)) {
+            /* TODO: WoW64 extra workaround: if CONTEXT_EXCEPTION_ACTIVE  */
+            /* then Sleep(1) and retry.                                   */
+            t->context_sp = copy_ptr_regs(t->context_regs, &context);
+            break; /* success; the context pointer registers are saved */
+          }
+
+          /* Resume the thread, try to suspend it in a better location. */
+          if (ResumeThread(t->handle) == (DWORD)-1)
+            ABORT("ResumeThread failed in suspend loop");
         }
 
-        /* Resume the thread, try to suspend it in a better location.   */
-        if (ResumeThread(t->handle) == (DWORD)-1)
-          ABORT("ResumeThread failed in suspend loop");
-      }
-      if (retry_cnt > 1) {
-        GC_release_dirty_lock();
-        Sleep(0); /* yield */
-        GC_acquire_dirty_lock();
-      }
-      if (++retry_cnt >= MAX_SUSPEND_THREAD_RETRIES)
-        ABORT("SuspendThread loop failed"); /* something must be wrong */
-    }
-# else
-    if (GetExitCodeThread(t -> handle, &exitCode)
-        && exitCode != STILL_ACTIVE) {
-      GC_release_dirty_lock();
-#     ifdef GC_PTHREADS
-        t -> stack_base = 0; /* prevent stack from being pushed */
-#     else
-        GC_ASSERT(GC_win32_dll_threads);
-        GC_delete_gc_thread_no_free(t);
+        if (retry_cnt > 1) {
+          GC_release_dirty_lock();
+          Sleep(0); /* yield */
+          GC_acquire_dirty_lock();
+        }
+        if (++retry_cnt >= MAX_SUSPEND_THREAD_RETRIES)
+          ABORT("SuspendThread loop failed"); /* something must be wrong */
 #     endif
-      return;
     }
-    if (SuspendThread(t -> handle) == (DWORD)-1)
-      ABORT("SuspendThread failed");
 # endif
   t -> suspended = (unsigned char)TRUE;
   GC_release_dirty_lock();
@@ -1388,9 +1462,6 @@ GC_INNER void GC_stop_world(void)
     }
 # endif /* PARALLEL_MARK */
 
-# if !defined(GC_NO_THREADS_DISCOVERY) || defined(GC_ASSERTIONS)
-    GC_please_stop = TRUE;
-# endif
 # if (defined(MSWIN32) && !defined(CONSOLE_LOG)) || defined(MSWINCE)
     GC_ASSERT(!GC_write_disabled);
     EnterCriticalSection(&GC_write_cs);
@@ -1402,19 +1473,32 @@ GC_INNER void GC_stop_world(void)
       GC_write_disabled = TRUE;
 #   endif
 # endif
+
 # ifndef GC_NO_THREADS_DISCOVERY
     if (GC_win32_dll_threads) {
       int i;
       int my_max;
+
+      DETACH_THREAD_LOCK();
+      GC_please_stop = TRUE;
+      DETACH_THREAD_UNLOCK();
+
       /* Any threads being created during this loop will end up setting */
       /* GC_attached_thread when they start.  This will force marking   */
       /* to restart.  This is not ideal, but hopefully correct.         */
       AO_store(&GC_attached_thread, FALSE);
+
       my_max = (int)GC_get_max_thread_index();
       for (i = 0; i <= my_max; i++) {
         GC_vthread t = dll_thread_table + i;
         if (t -> stack_base != 0 && t -> thread_blocked_sp == NULL
             && t -> id != thread_id) {
+          /* A race with GC_DllMain() in accessing                      */
+          /* pending_delete_thread is fine.                             */
+          if (EXPECT(*(volatile GC_bool *)&(t -> pending_delete_thread),
+                     FALSE))
+            continue;
+
           GC_suspend((GC_thread)t);
         }
       }
@@ -1424,6 +1508,9 @@ GC_INNER void GC_stop_world(void)
     GC_thread t;
     int i;
 
+#   ifdef GC_ASSERTIONS
+      GC_please_stop = TRUE;
+#   endif
     for (i = 0; i < THREAD_TABLE_SZ; i++) {
       for (t = GC_threads[i]; t != 0; t = t -> tm.next) {
         if (t -> stack_base != 0 && t -> thread_blocked_sp == NULL
@@ -1452,9 +1539,11 @@ GC_INNER void GC_start_world(void)
 # endif
 
   GC_ASSERT(I_HOLD_LOCK());
+#ifndef GC_NO_THREADS_DISCOVERY
   if (GC_win32_dll_threads) {
     LONG my_max = GC_get_max_thread_index();
     int i;
+    GC_bool pending_delete;
 
     for (i = 0; i <= my_max; i++) {
       GC_thread t = (GC_thread)(dll_thread_table + i);
@@ -1463,15 +1552,34 @@ GC_INNER void GC_start_world(void)
           GC_log_printf("Resuming 0x%x\n", (int)t->id);
 #       endif
         GC_ASSERT(t -> stack_base != 0 && t -> id != thread_id);
-        if (ResumeThread(THREAD_HANDLE(t)) == (DWORD)-1)
+        if (ResumeThread(t -> handle) == (DWORD)-1)
           ABORT("ResumeThread failed");
         t -> suspended = FALSE;
         if (GC_on_thread_event)
-          GC_on_thread_event(GC_EVENT_THREAD_UNSUSPENDED, THREAD_HANDLE(t));
+          GC_on_thread_event(GC_EVENT_THREAD_UNSUSPENDED, t -> handle);
       }
       /* Else thread is unregistered or not suspended. */
     }
-  } else {
+
+    DETACH_THREAD_LOCK();
+    GC_please_stop = FALSE;
+    pending_delete = GC_has_pending_delete_threads;
+    DETACH_THREAD_UNLOCK();
+    if (EXPECT(pending_delete, FALSE)) {
+      GC_has_pending_delete_threads = FALSE;
+      my_max = GC_get_max_thread_index(); /* a reload */
+      for (i = 0; i <= my_max; i++) {
+        GC_thread p = (/* no volatile */ GC_thread)(dll_thread_table + i);
+
+        if (p -> pending_delete_thread) {
+          p -> pending_delete_thread = FALSE;
+          GC_delete_gc_thread_no_free(p);
+        }
+      }
+    }
+  } else
+#endif
+  /* else */ {
     GC_thread t;
     int i;
 
@@ -1496,10 +1604,10 @@ GC_INNER void GC_start_world(void)
         }
       }
     }
+#   ifdef GC_ASSERTIONS
+      GC_please_stop = FALSE;
+#   endif
   }
-# if !defined(GC_NO_THREADS_DISCOVERY) || defined(GC_ASSERTIONS)
-    GC_please_stop = FALSE;
-# endif
 }
 
 #ifdef MSWINCE
@@ -1560,7 +1668,7 @@ static GC_bool may_be_in_stack(ptr_t s)
 /* compiled with the 'omit frame pointer' optimization.         */
 /* The context register values are stored to regs argument      */
 /* which is expected to be of PUSHED_REGS_COUNT length exactly. */
-/* The functions returns the context stack pointer value.       */
+/* The function returns the context stack pointer value.        */
 static ptr_t copy_ptr_regs(word *regs, const CONTEXT *pcontext) {
     ptr_t sp;
     int cnt = 0;
@@ -1568,6 +1676,8 @@ static ptr_t copy_ptr_regs(word *regs, const CONTEXT *pcontext) {
 #   define PUSH1(reg) (regs[cnt++] = (word)pcontext->reg)
 #   define PUSH2(r1,r2) (PUSH1(r1), PUSH1(r2))
 #   define PUSH4(r1,r2,r3,r4) (PUSH2(r1,r2), PUSH2(r3,r4))
+#   define PUSH8_LH(r1,r2,r3,r4) (PUSH4(r1.Low,r1.High,r2.Low,r2.High), \
+                                  PUSH4(r3.Low,r3.High,r4.Low,r4.High))
 #   if defined(I386)
 #     ifdef WOW64_THREAD_CONTEXT_WORKAROUND
         PUSH2(ContextFlags, SegFs); /* cannot contain pointers */
@@ -1577,6 +1687,12 @@ static ptr_t copy_ptr_regs(word *regs, const CONTEXT *pcontext) {
 #   elif defined(X86_64)
       PUSH4(Rax,Rcx,Rdx,Rbx); PUSH2(Rbp, Rsi); PUSH1(Rdi);
       PUSH4(R8, R9, R10, R11); PUSH4(R12, R13, R14, R15);
+#     ifndef XMM_CANT_STORE_PTRS
+        PUSH8_LH(Xmm0,  Xmm1,  Xmm2,  Xmm3);
+        PUSH8_LH(Xmm4,  Xmm5,  Xmm6,  Xmm7);
+        PUSH8_LH(Xmm8,  Xmm9,  Xmm10, Xmm11);
+        PUSH8_LH(Xmm12, Xmm13, Xmm14, Xmm15);
+#     endif
       sp = (ptr_t)context.Rsp;
 #   elif defined(ARM32)
       PUSH4(R0,R1,R2,R3),PUSH4(R4,R5,R6,R7),PUSH4(R8,R9,R10,R11);
@@ -1626,6 +1742,13 @@ STATIC word GC_push_stack_for(GC_thread thread, DWORD me)
 
   struct GC_traced_stack_sect_s *traced_stack_sect =
                                       thread -> traced_stack_sect;
+# ifndef GC_NO_THREADS_DISCOVERY
+    /* If the thread is scheduled for deletion, do not scan its stack.  */
+    /* A race with GC_DllMain() in accessing pending_delete_thread is   */
+    /* fine.                                                            */
+    if (EXPECT(*(volatile GC_bool *)&(thread -> pending_delete_thread), FALSE))
+      return 0;
+# endif
   if (thread -> id == me) {
     GC_ASSERT(thread -> thread_blocked_sp == NULL);
     sp = GC_approx_sp();
@@ -1677,19 +1800,25 @@ STATIC word GC_push_stack_for(GC_thread thread, DWORD me)
       /* WoW64 workaround. */
       if (isWow64) {
         DWORD ContextFlags = (DWORD)regs[0];
-        WORD SegFs = (WORD)regs[1];
 
         if ((ContextFlags & CONTEXT_EXCEPTION_REPORTING) != 0
             && (ContextFlags & (CONTEXT_EXCEPTION_ACTIVE
                                 /* | CONTEXT_SERVICE_ACTIVE */)) != 0) {
-          LDT_ENTRY selector;
           PNT_TIB tib;
 
-          if (!GetThreadSelectorEntry(THREAD_HANDLE(thread), SegFs, &selector))
-            ABORT("GetThreadSelectorEntry failed");
-          tib = (PNT_TIB)(selector.BaseLow
-                          | (selector.HighWord.Bits.BaseMid << 16)
-                          | (selector.HighWord.Bits.BaseHi << 24));
+#         ifdef MSWINRT_FLAVOR
+            tib = thread -> tib;
+#         else
+            WORD SegFs = (WORD)regs[1];
+            LDT_ENTRY selector;
+
+            if (!GetThreadSelectorEntry(THREAD_HANDLE(thread), SegFs,
+                                        &selector))
+              ABORT("GetThreadSelectorEntry failed");
+            tib = (PNT_TIB)(selector.BaseLow
+                            | (selector.HighWord.Bits.BaseMid << 16)
+                            | (selector.HighWord.Bits.BaseHi << 24));
+#         endif
 #         ifdef DEBUG_THREADS
             GC_log_printf("TIB stack limit/base: %p .. %p\n",
                           (void *)tib->StackLimit, (void *)tib->StackBase);
@@ -1712,7 +1841,7 @@ STATIC word GC_push_stack_for(GC_thread thread, DWORD me)
             /* so we scan the entire stack region (down to the stack    */
             /* limit).  There is no 100% guarantee that all the         */
             /* registers are pushed but we do our best (the proper      */
-            /* solution would be to fix it inside Windows OS).          */
+            /* solution would be to fix it inside Windows).             */
             sp = (ptr_t)tib->StackLimit;
           }
         } /* else */
@@ -1729,6 +1858,11 @@ STATIC word GC_push_stack_for(GC_thread thread, DWORD me)
       }
 #   endif /* WOW64_THREAD_CONTEXT_WORKAROUND */
   } /* ! current thread */
+# if defined(STACKPTR_CORRECTOR_AVAILABLE) && defined(GC_PTHREADS)
+    if (GC_sp_corrector != 0)
+      GC_sp_corrector((void **)&sp,
+                      (void *)(word)GC_PTHREAD_PTRVAL(thread -> pthread_id));
+# endif
 
   /* Set stack_min to the lowest address in the thread stack,   */
   /* or to an address in the thread stack no larger than sp,    */
@@ -1992,16 +2126,6 @@ GC_INNER void GC_get_next_stack(char *start, char *limit,
 
 #ifdef PARALLEL_MARK
 
-# if defined(GC_PTHREADS) && !defined(GC_PTHREADS_PARAMARK)
-    /* Use pthread-based parallel mark implementation.    */
-
-    /* Workaround a deadlock in winpthreads-3.0b internals (observed    */
-    /* with MinGW 32/64).                                               */
-#   if !defined(__MINGW32__)
-#     define GC_PTHREADS_PARAMARK
-#   endif
-# endif
-
 # if !defined(GC_PTHREADS_PARAMARK)
     STATIC HANDLE GC_marker_cv[MAX_MARKERS - 1] = {0};
                         /* Events with manual reset (one for each       */
@@ -2164,9 +2288,8 @@ GC_INNER void GC_get_next_stack(char *start, char *limit,
         /* user defined signals by GC marker threads.                     */
         if (sigfillset(&set) != 0)
           ABORT("sigfillset failed");
-        if (pthread_sigmask(SIG_BLOCK, &set, &oldset) < 0) {
-          WARN("pthread_sigmask set failed, no markers started,"
-               " errno= %" WARN_PRIdPTR "\n", errno);
+        if (pthread_sigmask(SIG_BLOCK, &set, &oldset) != 0) {
+          WARN("pthread_sigmask set failed, no markers started\n", 0);
           GC_markers_m1 = 0;
           (void)pthread_attr_destroy(&attr);
           return;
@@ -2189,9 +2312,8 @@ GC_INNER void GC_get_next_stack(char *start, char *limit,
 
 #     ifndef NO_MARKER_SPECIAL_SIGMASK
         /* Restore previous signal mask.        */
-        if (pthread_sigmask(SIG_SETMASK, &oldset, NULL) < 0) {
-          WARN("pthread_sigmask restore failed, errno= %" WARN_PRIdPTR "\n",
-               errno);
+        if (pthread_sigmask(SIG_SETMASK, &oldset, NULL) != 0) {
+          WARN("pthread_sigmask restore failed\n", 0);
         }
 #     endif
 
@@ -2711,7 +2833,7 @@ GC_INNER void GC_get_next_stack(char *start, char *limit,
                              args->lpCmdLine, args->nShowCmd);
   }
 
-  STATIC void * GC_waitForSingleObjectInfinite(void * handle)
+  STATIC void *GC_CALLBACK GC_waitForSingleObjectInfinite(void *handle)
   {
     return (void *)(word)WaitForSingleObject((HANDLE)handle, INFINITE);
   }
@@ -2766,9 +2888,58 @@ GC_API void GC_CALL GC_set_markers_count(unsigned markers GC_ATTR_UNUSED)
 # endif
 }
 
+#ifdef WOW64_THREAD_CONTEXT_WORKAROUND
+# ifdef MSWINRT_FLAVOR
+    /* Available on WinRT but we have to declare it manually.   */
+    __declspec(dllimport) HMODULE WINAPI GetModuleHandleW(LPCWSTR);
+# endif
+
+  static GC_bool is_wow64_process(HMODULE hK32 GC_ATTR_UNUSED)
+  {
+    BOOL is_wow64;
+#   ifdef MSWINRT_FLAVOR
+      /* Try to use IsWow64Process2 as it handles different WoW64 cases. */
+      HMODULE hWow64 = GetModuleHandleW(L"api-ms-win-core-wow64-l1-1-1.dll");
+
+      if (hWow64) {
+        FARPROC pfn2 = GetProcAddress(hWow64, "IsWow64Process2");
+        USHORT process_machine, native_machine;
+
+        if (pfn2
+            && (*(BOOL (WINAPI*)(HANDLE, USHORT*, USHORT*))(word)pfn2)(
+                GetCurrentProcess(), &process_machine, &native_machine))
+          return process_machine != native_machine;
+      }
+      if (IsWow64Process(GetCurrentProcess(), &is_wow64))
+        return (GC_bool)is_wow64;
+#   else
+      if (hK32) {
+        FARPROC pfn = GetProcAddress(hK32, "IsWow64Process");
+
+        if (pfn
+            && (*(BOOL (WINAPI*)(HANDLE, BOOL*))(word)pfn)(
+                         GetCurrentProcess(), &is_wow64))
+          return (GC_bool)is_wow64;
+      }
+#   endif
+    return FALSE; /* IsWow64Process failed */
+  }
+#endif /* WOW64_THREAD_CONTEXT_WORKAROUND */
+
+#ifndef DONT_USE_ATEXIT
+  GC_INNER GC_bool GC_is_main_thread(void)
+  {
+    GC_ASSERT(GC_thr_initialized);
+    return GC_main_thread == GetCurrentThreadId();
+  }
+#endif /* !DONT_USE_ATEXIT */
+
 GC_INNER void GC_thr_init(void)
 {
   struct GC_stack_base sb;
+# ifdef PARALLEL_MARK
+    int markers = 1;
+# endif
 # if (!defined(HAVE_PTHREAD_SETNAME_NP_WITH_TID) && !defined(MSWINCE) \
       && defined(PARALLEL_MARK)) || defined(WOW64_THREAD_CONTEXT_WORKAROUND)
     HMODULE hK32;
@@ -2787,12 +2958,8 @@ GC_INNER void GC_thr_init(void)
   GC_ASSERT(I_HOLD_LOCK());
   if (GC_thr_initialized) return;
 
-  GC_ASSERT((word)&GC_threads % sizeof(word) == 0);
-# ifdef GC_NO_THREADS_DISCOVERY
-#   define GC_main_thread GetCurrentThreadId()
-# else
-    GC_main_thread = GetCurrentThreadId();
-# endif
+  GC_ASSERT((word)&GC_threads % ALIGNMENT == 0);
+  GC_main_thread = GetCurrentThreadId();
   GC_thr_initialized = TRUE;
 
 # ifdef CAN_HANDLE_FORK
@@ -2809,18 +2976,10 @@ GC_INNER void GC_thr_init(void)
         ABORT("pthread_atfork failed");
     }
 # endif
-
 # ifdef WOW64_THREAD_CONTEXT_WORKAROUND
     /* Set isWow64 flag. */
-      if (hK32) {
-        FARPROC pfn = GetProcAddress(hK32, "IsWow64Process");
-        if (pfn
-            && !(*(BOOL (WINAPI*)(HANDLE, BOOL*))(word)pfn)(
-                                        GetCurrentProcess(), &isWow64))
-          isWow64 = FALSE; /* IsWow64Process failed */
-      }
+    isWow64 = is_wow64_process(hK32);
 # endif
-
   /* Add the initial thread, so we can stop it. */
   sb.mem_base = GC_stackbottom;
   GC_ASSERT(sb.mem_base != NULL);
@@ -2828,11 +2987,11 @@ GC_INNER void GC_thr_init(void)
     sb.reg_base = GC_register_stackbottom;
 # endif
 
-# if defined(PARALLEL_MARK)
-    {
+# ifdef PARALLEL_MARK
+    if (!GC_win32_dll_threads) {
       char * markers_string = GETENV("GC_MARKERS");
-      int markers = required_markers_cnt;
 
+      markers = required_markers_cnt;
       if (markers_string != NULL) {
         markers = atoi(markers_string);
         if (markers <= 0 || markers > MAX_MARKERS) {
@@ -2880,11 +3039,11 @@ GC_INNER void GC_thr_init(void)
         if (markers > MAX_MARKERS)
           markers = MAX_MARKERS; /* silently limit the value */
       }
-      available_markers_m1 = markers - 1;
     }
+    available_markers_m1 = markers - 1;
 
     /* Check whether parallel mode could be enabled.    */
-      if (GC_win32_dll_threads || available_markers_m1 <= 0) {
+      if (available_markers_m1 <= 0) {
         /* Disable parallel marking. */
         GC_parallel = FALSE;
         GC_COND_LOG_PRINTF(
@@ -2914,7 +3073,6 @@ GC_INNER void GC_thr_init(void)
 
   GC_ASSERT(0 == GC_lookup_thread_inner(GC_main_thread));
   GC_register_my_thread_inner(&sb, GC_main_thread);
-# undef GC_main_thread
 }
 
 #ifdef GC_PTHREADS
@@ -2922,41 +3080,29 @@ GC_INNER void GC_thr_init(void)
   struct start_info {
     void *(*start_routine)(void *);
     void *arg;
-    GC_bool detached;
+    sem_t registered;           /* 1 ==> in our thread table, but       */
+                                /* parent hasn't yet noticed.           */
+    int detached;
   };
 
   GC_API int GC_pthread_join(pthread_t pthread_id, void **retval)
   {
     int result;
-#   ifndef GC_WIN32_PTHREADS
-      GC_thread t;
-#   endif
+    GC_thread t;
     DCL_LOCK_STATE;
 
     GC_ASSERT(!GC_win32_dll_threads);
 #   ifdef DEBUG_THREADS
       GC_log_printf("thread %p(0x%lx) is joining thread %p\n",
-                    (void *)GC_PTHREAD_PTRVAL(pthread_self()),
+                    (void *)(word)GC_PTHREAD_PTRVAL(pthread_self()),
                     (long)GetCurrentThreadId(),
-                    (void *)GC_PTHREAD_PTRVAL(pthread_id));
+                    (void *)(word)GC_PTHREAD_PTRVAL(pthread_id));
 #   endif
 
-    /* Thread being joined might not have registered itself yet. */
-    /* After the join, thread id may have been recycled.         */
-    /* FIXME: It would be better if this worked more like        */
-    /* pthread_support.c.                                        */
-#   ifndef GC_WIN32_PTHREADS
-      while ((t = GC_lookup_pthread(pthread_id)) == 0)
-        Sleep(10);
-#   endif
+    /* After the join, thread id may have been recycled.        */
+    t = GC_lookup_pthread(pthread_id);
     result = pthread_join(pthread_id, retval);
     if (0 == result) {
-#     ifdef GC_WIN32_PTHREADS
-        /* pthreads-win32 and winpthreads id are unique (not recycled). */
-        GC_thread t = GC_lookup_pthread(pthread_id);
-        if (NULL == t) ABORT("Thread not registered");
-#     endif
-
       LOCK();
       if ((t -> flags & FINISHED) != 0) {
         GC_delete_gc_thread_no_free(t);
@@ -2967,9 +3113,9 @@ GC_INNER void GC_thr_init(void)
 
 #   ifdef DEBUG_THREADS
       GC_log_printf("thread %p(0x%lx) join with thread %p %s\n",
-                    (void *)GC_PTHREAD_PTRVAL(pthread_self()),
+                    (void *)(word)GC_PTHREAD_PTRVAL(pthread_self()),
                     (long)GetCurrentThreadId(),
-                    (void *)GC_PTHREAD_PTRVAL(pthread_id),
+                    (void *)(word)GC_PTHREAD_PTRVAL(pthread_id),
                     result != 0 ? "failed" : "succeeded");
 #   endif
     return result;
@@ -2982,42 +3128,40 @@ GC_INNER void GC_thr_init(void)
                                void *(*start_routine)(void *), void *arg)
   {
     int result;
-    struct start_info * si;
+    struct start_info si;
 
     if (!EXPECT(parallel_initialized, TRUE))
       GC_init_parallel();
              /* make sure GC is initialized (i.e. main thread is attached) */
     GC_ASSERT(!GC_win32_dll_threads);
 
-      /* This is otherwise saved only in an area mmapped by the thread  */
-      /* library, which isn't visible to the collector.                 */
-      si = (struct start_info *)GC_malloc_uncollectable(
-                                                sizeof(struct start_info));
-      if (NULL == si)
-        return EAGAIN;
+      if (sem_init(&si.registered, GC_SEM_INIT_PSHARED, 0) != 0)
+        ABORT("sem_init failed");
 
-      si -> start_routine = start_routine;
-      si -> arg = arg;
-      GC_dirty(si);
-      REACHABLE_AFTER_DIRTY(arg);
-      if (attr != 0 &&
-          pthread_attr_getdetachstate(attr, &si->detached)
-          == PTHREAD_CREATE_DETACHED) {
-        si->detached = TRUE;
-      }
-
+      si.start_routine = start_routine;
+      si.arg = arg;
+      si.detached = 0;
+      if (attr != NULL
+          && pthread_attr_getdetachstate(attr, &si.detached) != 0)
+        ABORT("pthread_attr_getdetachstate failed");
 #     ifdef DEBUG_THREADS
         GC_log_printf("About to create a thread from %p(0x%lx)\n",
-                      (void *)GC_PTHREAD_PTRVAL(pthread_self()),
+                      (void *)(word)GC_PTHREAD_PTRVAL(pthread_self()),
                       (long)GetCurrentThreadId());
 #     endif
       START_MARK_THREADS();
       set_need_to_lock();
-      result = pthread_create(new_thread, attr, GC_pthread_start, si);
+      result = pthread_create(new_thread, attr, GC_pthread_start, &si);
 
-      if (result) { /* failure */
-          GC_free(si);
+      /* Wait until child has been added to the thread table.       */
+      /* This also ensures that we hold onto the stack-allocated si */
+      /* until the child is done with it.                           */
+      if (0 == result) {
+        while (0 != sem_wait(&si.registered)) {
+          if (EINTR != errno) ABORT("sem_wait failed");
+        }
       }
+      sem_destroy(&si.registered);
       return(result);
   }
 
@@ -3035,7 +3179,8 @@ GC_INNER void GC_thr_init(void)
 
 #   ifdef DEBUG_THREADS
       GC_log_printf("thread %p(0x%x) starting...\n",
-                    (void *)GC_PTHREAD_PTRVAL(pthread_id), (int)thread_id);
+                    (void *)(word)GC_PTHREAD_PTRVAL(pthread_id),
+                    (int)thread_id);
 #   endif
 
     GC_ASSERT(!GC_win32_dll_threads);
@@ -3051,12 +3196,15 @@ GC_INNER void GC_thr_init(void)
     GC_ASSERT(me != &first_thread);
     me -> pthread_id = pthread_id;
     if (si->detached) me -> flags |= DETACHED;
+#   ifdef THREAD_LOCAL_ALLOC
+      GC_init_thread_local(&me->tlfs);
+#   endif
     UNLOCK();
 
     start = si -> start_routine;
     start_arg = si -> arg;
-
-    GC_free(si); /* was allocated uncollectible */
+    sem_post(&(si -> registered));      /* Last action on si.   */
+                                        /* OK to deallocate.    */
 
     pthread_cleanup_push(GC_thread_exit_proc, (void *)me);
     result = (*start)(start_arg);
@@ -3066,7 +3214,8 @@ GC_INNER void GC_thr_init(void)
 
 #   ifdef DEBUG_THREADS
       GC_log_printf("thread %p(0x%x) returned from start routine\n",
-                    (void *)GC_PTHREAD_PTRVAL(pthread_id), (int)thread_id);
+                    (void *)(word)GC_PTHREAD_PTRVAL(pthread_id),
+                    (int)thread_id);
 #   endif
     return(result);
   }
@@ -3084,7 +3233,7 @@ GC_INNER void GC_thr_init(void)
     GC_ASSERT(!GC_win32_dll_threads);
 #   ifdef DEBUG_THREADS
       GC_log_printf("thread %p(0x%lx) called pthread_exit()\n",
-                    (void *)GC_PTHREAD_PTRVAL(pthread_self()),
+                    (void *)(word)GC_PTHREAD_PTRVAL(pthread_self()),
                     (long)GetCurrentThreadId());
 #   endif
 
@@ -3108,7 +3257,7 @@ GC_INNER void GC_thr_init(void)
   }
 
 # ifndef GC_NO_PTHREAD_SIGMASK
-    /* Win32 pthread does not support sigmask.  */
+    /* pthreads-win32 does not support sigmask. */
     /* So, nothing required here...             */
     GC_API int GC_pthread_sigmask(int how, const sigset_t *set,
                                   sigset_t *oset)
@@ -3123,11 +3272,9 @@ GC_INNER void GC_thr_init(void)
     GC_thread t;
     DCL_LOCK_STATE;
 
+    if (!EXPECT(GC_is_initialized, TRUE)) GC_init();
     GC_ASSERT(!GC_win32_dll_threads);
-    /* The thread might not have registered itself yet. */
-    /* TODO: Wait for registration of the created thread in pthread_create. */
-    while ((t = GC_lookup_pthread(thread)) == NULL)
-      Sleep(10);
+    t = GC_lookup_pthread(thread);
     result = pthread_detach(thread);
     if (result == 0) {
       LOCK();
@@ -3157,7 +3304,7 @@ GC_INNER void GC_thr_init(void)
 #   define GC_DllMain DllMain
 # endif
   BOOL WINAPI GC_DllMain(HINSTANCE inst GC_ATTR_UNUSED, ULONG reason,
-                         LPVOID reserved GC_ATTR_UNUSED)
+                         LPVOID reserved)
   {
       DWORD thread_id;
 
@@ -3196,12 +3343,35 @@ GC_INNER void GC_thr_init(void)
        case DLL_THREAD_DETACH:
         /* We are hopefully running in the context of the exiting thread. */
         if (GC_win32_dll_threads) {
-          GC_delete_thread(GetCurrentThreadId());
+          GC_vthread t = GC_lookup_thread_inner(GetCurrentThreadId());
+
+          if (NULL == t) {
+            WARN("Removing nonexistent thread, id= %" WARN_PRIuPTR "\n",
+                 GetCurrentThreadId());
+          } else {
+            DETACH_THREAD_LOCK();
+            if (EXPECT(GC_please_stop, FALSE)) {
+              GC_has_pending_delete_threads = TRUE;
+              t -> pending_delete_thread = TRUE;
+              t = NULL;
+            } else {
+              /* Indicate (before unlocking) that the thread is under   */
+              /* deletion.                                              */
+              t -> stack_base = NULL;
+            }
+            /* It should be fine even in case of the current thread is  */
+            /* suspended while holding the lock.                        */
+            DETACH_THREAD_UNLOCK();
+            if (EXPECT(t != NULL, TRUE))
+              GC_delete_gc_thread_no_free(t);
+          }
         }
         break;
 
        case DLL_PROCESS_DETACH:
-        if (GC_win32_dll_threads) {
+        /* Do nothing on process exit, all handles will be closed   */
+        /* automatically.                                           */
+        if (GC_win32_dll_threads && NULL == reserved) {
           int i;
           int my_max = (int)GC_get_max_thread_index();
 

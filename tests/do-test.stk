@@ -1,7 +1,7 @@
 ;;;;
 ;;;; do-test.stk        -- The pilot of all tests
 ;;;;
-;;;; Copyright © 2005-2022 Erick Gallesio <eg@stklos.net>
+;;;; Copyright © 2005-2026 Erick Gallesio <eg@stklos.net>
 ;;;;
 ;;;;
 ;;;; This program is free software; you can redistribute it and/or modify
@@ -43,7 +43,7 @@
   (load "test-base64.stk")
   (load "test-box.stk")
   (load "test-regexp.stk")
-  (load "test-ffi.stk")
+  (when (%stklos-has-ffi?) (load "test-ffi.stk"))
   (load "test-r5.stk")
   (load "test-r7rs.stk")
   (load "test-r7rs-lib.stk")
@@ -53,6 +53,8 @@
   (load "test-macros.stk")
   (load "test-misc.stk")
   (load "test-r5rs-pitfall.stk")
+  (load "test-cond-expand.stk")
+  (load "test-smatch.stk")
 )
 
 

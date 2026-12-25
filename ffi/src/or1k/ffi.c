@@ -110,7 +110,7 @@ void* ffi_prep_args(char *stack, extended_cif *ecif)
 
 extern void ffi_call_SYSV(unsigned,
                           extended_cif *,
-                          void *(*)(int *, extended_cif *),
+                          void *(*)(char *, extended_cif *),
                           unsigned *,
                           void (*fn)(void),
                           unsigned);
@@ -121,10 +121,16 @@ void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
   int i;
   int size;
   ffi_type **arg;
+  void **avalue_copy = NULL;
 
-  /* Calculate size to allocate on stack */
+  /* Calculate size to allocate on stack.  This must count the same way
+     ffi_prep_args does: the hidden struct return pointer comes first, and
+     an 8 byte argument that would be split between r8 and the stack is
+     preceded by a padding word.  */
 
-  for(i = 0, arg = cif->arg_types, size=0; i < cif->nargs; i++, arg++)
+  size = (cif->rtype->type == FFI_TYPE_STRUCT) ? 4 : 0;
+
+  for(i = 0, arg = cif->arg_types; i < cif->nargs; i++, arg++)
     {
       if ((*arg)->type == FFI_TYPE_STRUCT)
         size += 4;
@@ -132,16 +138,28 @@ void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
       if ((*arg)->size <= 4)
         size += 4;
       else
-        size += 8;
+        {
+          if (size == 20) /* never split arguments */
+            size += 4;
+          size += 8;
+        }
 
       /* If we have any large structure arguments, make a copy so we are passing
-         by value.  */
+         by value.  The pointer array is cloned first: the caller owns
+         avalue[] and may reuse it for another call, so it must not be
+         modified.  */
       {
         ffi_type *at = cif->arg_types[i];
         int size = at->size;
         if (at->type == FFI_TYPE_STRUCT) /* && size > 4) All struct args? */
           {
             char *argcopy = alloca (size);
+            if (avalue_copy == NULL)
+              {
+                avalue_copy = alloca (cif->nargs * sizeof (void *));
+                memcpy (avalue_copy, avalue, cif->nargs * sizeof (void *));
+                avalue = avalue_copy;
+              }
             memcpy (argcopy, avalue[i], size);
             avalue[i] = argcopy;
           }
@@ -151,10 +169,6 @@ void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
   /* for variadic functions more space is needed on the stack */
   if (cif->nargs != cif->nfixedargs)
     size += 24;
-
-  if (cif->rtype->type == FFI_TYPE_STRUCT)
-    size += 4;
-
 
   extended_cif ecif;
   ecif.cif = cif;
@@ -180,7 +194,7 @@ void ffi_closure_SYSV(unsigned long r3, unsigned long r4, unsigned long r5,
   register int *r13 __asm__ ("r13");
 
   ffi_closure* closure = (ffi_closure*) r13;
-  char *stack_args = sp;
+  char *stack_args = (char*) sp;
 
   /* Lay the register arguments down in a continuous chunk of memory.  */
   unsigned register_args[6] =
@@ -269,7 +283,7 @@ void ffi_closure_SYSV(unsigned long r3, unsigned long r4, unsigned long r5,
       long long rvalue;
       (closure->fun) (cif, &rvalue, avalue, closure->user_data);
       if (cif->rtype)
-        asm ("l.ori r12, %0, 0x0\n l.lwz r11, 0(r12)\n l.lwz r12, 4(r12)" : : "r" (&rvalue));
+        __asm__ ("l.ori r12, %0, 0x0\n l.lwz r11, 0(r12)\n l.lwz r12, 4(r12)" : : "r" (&rvalue));
     }
 }
 

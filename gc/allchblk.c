@@ -3,6 +3,7 @@
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1998-1999 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 1999 by Hewlett-Packard Company. All rights reserved.
+ * Copyright (c) 2008-2025 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -296,7 +297,7 @@ static GC_bool setup_header(hdr * hhdr, struct hblk *block, size_t byte_sz,
     return(TRUE);
 }
 
-/* Remove hhdr from the free list (it is assumed to specified by index). */
+/* Remove hhdr from the free list (it is assumed to be specified by index). */
 STATIC void GC_remove_from_fl_at(hdr *hhdr, int index)
 {
     GC_ASSERT(((hhdr -> hb_sz) & (HBLKSIZE-1)) == 0);
@@ -621,7 +622,7 @@ STATIC struct hblk * GC_get_first_part(struct hblk *h, hdr *hhdr,
  * appropriate free list.
  * N replaces h in the original free list.
  *
- * Nhdr is not completely filled in, since it is about to allocated.
+ * Nhdr is not completely filled in, since it is about to be allocated.
  * It may in fact end up on the wrong free list for its size.
  * That's not a disaster, since n is about to be allocated
  * by our caller.
@@ -827,9 +828,9 @@ GC_allochblk_nth(size_t sz, int kind, unsigned flags, int n, int may_split)
                 if (++GC_large_alloc_warn_suppressed
                     >= GC_large_alloc_warn_interval) {
                   WARN("Repeated allocation of very large block "
-                       "(appr. size %" WARN_PRIdPTR "):\n"
+                       "(appr. size %" WARN_PRIuPTR " KiB):\n"
                        "\tMay lead to memory leak and poor performance\n",
-                       size_needed);
+                       (word)size_needed >> 10);
                   GC_large_alloc_warn_suppressed = 0;
                 }
                 size_avail = orig_avail;

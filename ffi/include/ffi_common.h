@@ -49,8 +49,10 @@ extern "C" {
 #  endif
 # endif
 # define MAYBE_UNUSED __attribute__((__unused__))
+# define NORETURN __attribute__((__noreturn__))
 #else
 # define MAYBE_UNUSED
+# define NORETURN
 # if HAVE_ALLOCA_H
 #  include <alloca.h>
 # else
@@ -81,10 +83,27 @@ char *alloca ();
 #include <stdio.h>
 #endif
 
+#ifndef __SANITIZE_ADDRESS__
+# ifdef __clang__
+#  if __has_feature(address_sanitizer)
+#   define FFI_ASAN
+#  endif
+# endif
+#endif
+#ifdef __SANITIZE_ADDRESS__
+#define FFI_ASAN
+#endif
+
+#ifdef FFI_ASAN
+#define FFI_ASAN_NO_SANITIZE __attribute__((no_sanitize_address))
+#else
+#define FFI_ASAN_NO_SANITIZE
+#endif
+
 #ifdef FFI_DEBUG
-void ffi_assert(char *expr, char *file, int line);
+NORETURN void ffi_assert(const char *expr, const char *file, int line);
 void ffi_stop_here(void);
-void ffi_type_test(ffi_type *a, char *file, int line);
+void ffi_type_test(ffi_type *a, const char *file, int line);
 
 #define FFI_ASSERT(x) ((x) ? (void)0 : ffi_assert(#x, __FILE__,__LINE__))
 #define FFI_ASSERT_AT(x, f, l) ((x) ? 0 : ffi_assert(#x, (f), (l)))
@@ -100,6 +119,28 @@ void ffi_type_test(ffi_type *a, char *file, int line);
 /* v cast to size_t and aligned down to a multiple of a */
 #define FFI_ALIGN_DOWN(v, a) (((size_t) (v)) & -a)
 
+/* Upper bound on the size of an aggregate laid out by ffi_prep_cif.
+   Summing member sizes must not wrap, and the call code adds the size of
+   the return type to its frame and argument block (an alloca), so the
+   bound leaves headroom for those additions even where size_t is 32
+   bits.  No real object comes anywhere near it.  */
+#define FFI_MAX_TYPE_SIZE (((size_t) -1) / 4)
+
+/* Upper bounds on a signature, checked by ffi_prep_cif_core before any
+   port sees it.  Several ports keep argument counts in an int and the
+   size of the argument area in the 32-bit cif->bytes, and compute that
+   size in ways that can wrap; no call can use an argument area larger
+   than a thread's stack anyway, so refuse signatures far beyond that
+   rather than let any port truncate them.  */
+#define FFI_MAX_ARG_BYTES ((size_t) 256 << 20)
+#define FFI_MAX_NARGS (FFI_MAX_ARG_BYTES / 8)
+
+/* Upper bound on how deeply struct types may nest.  The layout and
+   classification code walks nested aggregates recursively, one stack
+   frame per level; refuse deeper types with FFI_BAD_TYPEDEF rather than
+   run out of stack.  No C type comes anywhere near it.  */
+#define FFI_MAX_AGGREGATE_NESTING 256
+
 /* Perform machine dependent cif processing */
 ffi_status ffi_prep_cif_machdep(ffi_cif *cif);
 ffi_status ffi_prep_cif_machdep_var(ffi_cif *cif,
@@ -109,6 +150,8 @@ ffi_status ffi_prep_cif_machdep_var(ffi_cif *cif,
 #if HAVE_LONG_DOUBLE_VARIANT
 /* Used to adjust size/alignment of ffi types.  */
 void ffi_prep_types (ffi_abi abi);
+/* The size ffi_prep_types gives long double for ABI.  */
+size_t ffi_long_double_size (ffi_abi abi) FFI_HIDDEN;
 #endif
 
 /* Used internally, but overridden by some architectures */
@@ -120,6 +163,26 @@ ffi_status ffi_prep_cif_core(ffi_cif *cif,
 			     ffi_type *rtype,
 			     ffi_type **atypes);
 
+/* AIX lays structs out differently from the generic code (see
+   aix_adjust_aggregate_sizes in src/powerpc/ffi_darwin.c).  */
+#if defined (POWERPC_AIX) && !defined (FFI_TARGET_SPECIFIC_STRUCT_LAYOUT)
+# define FFI_TARGET_SPECIFIC_STRUCT_LAYOUT 1
+#endif
+
+#ifdef FFI_TARGET_SPECIFIC_STRUCT_LAYOUT
+/* Provided by ports whose ffi_prep_cif_machdep corrects the generic
+   struct layout.  ffi_get_struct_offsets calls it after the generic
+   layout of STRUCT_TYPE succeeded; it applies the same correction to
+   STRUCT_TYPE's size and alignment and, if OFFSETS is non-NULL, rewrites
+   the member offsets stored there.  */
+ffi_status ffi_adjust_struct_layout_machdep (ffi_abi abi,
+					     ffi_type *struct_type,
+					     size_t *offsets) FFI_HIDDEN;
+#endif
+
+/* Nonzero if TY is, or contains, a vector (SIMD) type.  */
+int ffi_type_contains_vector (ffi_type *ty) FFI_HIDDEN;
+
 /* Translate a data pointer to a code pointer.  Needed for closures on
    some targets.  */
 void *ffi_data_to_code_pointer (void *data) FFI_HIDDEN;
@@ -127,6 +190,10 @@ void *ffi_data_to_code_pointer (void *data) FFI_HIDDEN;
 /* The arch code calls this to determine if a given closure has a
    static trampoline. */
 int ffi_tramp_is_present (void *closure) FFI_HIDDEN;
+
+/* Return a file descriptor of a temporary zero-sized file in a
+   writable and executable filesystem. */
+int open_temp_exec_file(void) FFI_HIDDEN;
 
 /* Extended cif, used in callback from assembly routine */
 typedef struct

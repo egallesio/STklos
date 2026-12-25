@@ -74,8 +74,8 @@
 #  define IN_EQ                69
 #  define IN_EQV               70
 #  define IN_EQUAL             71
-#  define UNUSED_4             72
-#  define IN_CXR               73
+#  define IN_CXR               72
+#  define SYMBOL_VALUE         73
 #  define SET_CUR_MOD          74
 #  define DOCSTRG              75
 #  define PROCNAME             76
@@ -122,9 +122,9 @@
 #  define DEEP_LOC_REF_PUSH    117
 #  define IN_ASSOC             118
 #  define IN_MEMBER            119
-#  define UNUSED_5             120
-#  define UNUSED_6             121
-#  define UNUSED_7             122
+#  define JUMP_FALSE_V         120
+#  define JUMP_TRUE_V          121
+#  define IN_PAIRP             122
 #  define UNUSED_8             123
 #  define UNUSED_9             124
 #  define UNUSED_10            125
@@ -252,8 +252,8 @@ static void *jump_table[] = {
   &&lab_IN_EQ               ,
   &&lab_IN_EQV              ,
   &&lab_IN_EQUAL            ,
-  &&lab_UNUSED_4            ,
   &&lab_IN_CXR              ,
+  &&lab_SYMBOL_VALUE        ,
   &&lab_SET_CUR_MOD         ,
   &&lab_DOCSTRG             ,
   &&lab_PROCNAME            ,
@@ -300,9 +300,9 @@ static void *jump_table[] = {
   &&lab_DEEP_LOC_REF_PUSH   ,
   &&lab_IN_ASSOC            ,
   &&lab_IN_MEMBER           ,
-  &&lab_UNUSED_5            ,
-  &&lab_UNUSED_6            ,
-  &&lab_UNUSED_7            ,
+  &&lab_JUMP_FALSE_V        ,
+  &&lab_JUMP_TRUE_V         ,
+  &&lab_IN_PAIRP            ,
   &&lab_UNUSED_8            ,
   &&lab_UNUSED_9            ,
   &&lab_UNUSED_10           ,
@@ -430,8 +430,8 @@ static char *name_table[] = {
   "IN_EQ               ",
   "IN_EQV              ",
   "IN_EQUAL            ",
-  "UNUSED_4            ",
   "IN_CXR              ",
+  "SYMBOL_VALUE        ",
   "SET_CUR_MOD         ",
   "DOCSTRG             ",
   "PROCNAME            ",
@@ -478,9 +478,9 @@ static char *name_table[] = {
   "DEEP_LOC_REF_PUSH   ",
   "IN_ASSOC            ",
   "IN_MEMBER           ",
-  "UNUSED_5            ",
-  "UNUSED_6            ",
-  "UNUSED_7            ",
+  "JUMP_FALSE_V        ",
+  "JUMP_TRUE_V         ",
+  "IN_PAIRP            ",
   "UNUSED_8            ",
   "UNUSED_9            ",
   "UNUSED_10           ",

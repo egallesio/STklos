@@ -1,5 +1,5 @@
 /* -----------------------------------------------------------------------
-   ffi.c - Copyright (c) 2011, 2013 Anthony Green
+   ffi.c - Copyright (c) 2011, 2013, 2026 Anthony Green
            Copyright (c) 1996, 2003-2004, 2007-2008 Red Hat, Inc.
 
    SPARC Foreign Function Interface
@@ -135,12 +135,18 @@ ffi_struct_float_merge (int size_mask, void *vi, void *vf)
 /* Similar, but place the data into VD in the end.  */
 
 void FFI_HIDDEN
-ffi_struct_float_copy (int size_mask, void *vd, void *vi, void *vf)
+ffi_struct_float_copy (int flags, void *vd, void *vi, void *vf)
 {
+  int size_mask = flags >> SPARC_SIZEMASK_SHIFT;
   int size = size_mask & 0xff;
   int mask = size_mask >> 8;
   int n = size >> 2;
 
+  if (flags & SP_V9_FLAG_RET_COMPLEX_SMALL)
+    {
+      FFI_ASSERT (mask == 0 && size < 8);
+      vi = (char *) vi + 8 - size;
+    }
   if (mask == 0)
     ;
   else if (mask == (1 << n) - 1)
@@ -198,6 +204,9 @@ ffi_prep_cif_machdep_core(ffi_cif *cif)
 	  int fp_mask = size_mask >> 8;
 
 	  flags = (size_mask << SPARC_SIZEMASK_SHIFT) | SPARC_RET_STRUCT;
+
+	  if (rtt == FFI_TYPE_COMPLEX && rtype->size < 8 && fp_mask == 0)
+	    flags |= SP_V9_FLAG_RET_COMPLEX_SMALL;
 
 	  /* For special cases of all-int or all-fp, we can return
 	     the value directly without popping through a struct copy.  */
@@ -333,25 +342,19 @@ ffi_prep_args_v9(ffi_cif *cif, unsigned long *argp, void *rvalue, void **avalue)
 
   if (rvalue == NULL)
     {
-      if (flags & SPARC_FLAG_RET_IN_MEM)
-	{
-	  /* Since we pass the pointer to the callee, we need a value.
-	     We allowed for this space in ffi_call, before ffi_call_v8
-	     alloca'd the space.  */
-	  rvalue = (char *)argp + cif->bytes;
-	}
-      else
-	{
-	  /* Otherwise, we can ignore the return value.  */
-	  flags = SPARC_RET_VOID;
-	}
+      /* ffi_call supplied scratch space if the callee needs a pointer
+	 to the return value; otherwise we can ignore it.  Keep the other
+	 flags: SPARC_FLAG_FP_ARGS says whether to load the FP argument
+	 registers.  */
+      flags = (flags & ~SPARC_FLAG_RET_MASK) | SPARC_RET_VOID;
     }
 
-#ifdef USING_PURIFY
-  /* Purify will probably complain in our assembly routine,
-     unless we zero out this memory. */
+  /* ffi_call_v9 loads all six integer argument registers from this
+     area, and the padding words of a struct returned in registers are
+     copied back from %o0-%o3.  Clear the slots, so that those which
+     carry no argument do not pass stale stack contents to the callee or
+     back into the caller's result.  */
   memset(argp, 0, 6*8);
-#endif
 
   if (flags & SPARC_FLAG_RET_IN_MEM)
     *argp++ = (unsigned long)rvalue;
@@ -382,18 +385,33 @@ ffi_prep_args_v9(ffi_cif *cif, unsigned long *argp, void *rvalue, void **avalue)
 	  *argp++ = *(SINT32 *)a;
 	  break;
 	case FFI_TYPE_UINT32:
-	case FFI_TYPE_FLOAT:
 	  *argp++ = *(UINT32 *)a;
 	  break;
 	case FFI_TYPE_SINT64:
 	case FFI_TYPE_UINT64:
 	case FFI_TYPE_POINTER:
+	  *argp++ = *(UINT64 *)a;
+	  break;
+	case FFI_TYPE_FLOAT:
+	  flags |= SPARC_FLAG_FP_ARGS;
+	  *argp++ = *(UINT32 *)a;
+	  break;
 	case FFI_TYPE_DOUBLE:
+	  flags |= SPARC_FLAG_FP_ARGS;
 	  *argp++ = *(UINT64 *)a;
 	  break;
 
-	case FFI_TYPE_LONGDOUBLE:
 	case FFI_TYPE_COMPLEX:
+	  z = ty->size;
+	  if (z < 8)
+	    {
+	      *argp = 0;
+	      memcpy ((char *) argp + 8 - z, a, z);
+	      argp++;
+	      break;
+	    }
+	  /* FALLTHRU */
+	case FFI_TYPE_LONGDOUBLE:
 	case FFI_TYPE_STRUCT:
 	  z = ty->size;
 	  if (z > 16)
@@ -423,14 +441,18 @@ ffi_call_int(ffi_cif *cif, void (*fn)(void), void *rvalue,
   size_t bytes = cif->bytes;
   size_t i, nargs = cif->nargs;
   ffi_type **arg_types = cif->arg_types;
+  void **avalue_copy = NULL;
 
   FFI_ASSERT (cif->abi == FFI_V9);
 
+  /* If we've not got a return value, we need to create one if we've
+     got to pass the return value to the callee.  Otherwise ignore it.  */
   if (rvalue == NULL && (cif->flags & SPARC_FLAG_RET_IN_MEM))
-    bytes += FFI_ALIGN (cif->rtype->size, 16);
+    rvalue = alloca (cif->rtype->size);
 
   /* If we have any large structure arguments, make a copy so we are passing
-     by value.  */
+     by value.  The pointer array is cloned first: the caller owns avalue[]
+     and may reuse it for another call, so it must not be modified.  */
   for (i = 0; i < nargs; i++)
     {
       ffi_type *at = arg_types[i];
@@ -438,10 +460,16 @@ ffi_call_int(ffi_cif *cif, void (*fn)(void), void *rvalue,
       if (at->type == FFI_TYPE_STRUCT && size > 4)
         {
           char *argcopy = alloca (size);
+          if (avalue_copy == NULL)
+            {
+              avalue_copy = alloca (nargs * sizeof (void *));
+              memcpy (avalue_copy, avalue, nargs * sizeof (void *));
+              avalue = avalue_copy;
+            }
           memcpy (argcopy, avalue[i], size);
           avalue[i] = argcopy;
         }
-    }  
+    }
   
   ffi_call_v9(cif, fn, rvalue, avalue, -bytes, closure);
 }
@@ -463,7 +491,7 @@ ffi_call_go(ffi_cif *cif, void (*fn)(void), void *rvalue,
 static inline void
 ffi_flush_icache (void *p)
 {
-  asm volatile ("flush	%0; flush %0+8" : : "r" (p) : "memory");
+  __asm__ volatile ("flush	%0; flush %0+8" : : "r" (p) : "memory");
 }
 #else
 extern void ffi_flush_icache (void *) FFI_HIDDEN;
@@ -559,15 +587,31 @@ ffi_closure_sparc_inner_v9(ffi_cif *cif,
 	case FFI_TYPE_COMPLEX:
 	case FFI_TYPE_STRUCT:
 	  z = ty->size;
+	  if (ty->type == FFI_TYPE_COMPLEX && z < 8)
+	    {
+	      a = (char *) a + 8 - z;
+	      break;
+	    }
 	  if (z > 16)
 	    a = *(void **)a;
 	  else
 	    {
+	      /* Small structs with 16-byte alignment start in an even
+		 slot, matching ffi_prep_args_v9.  */
+	      if (ty->alignment > 8)
+		{
+		  argn = FFI_ALIGN (argn, 2);
+		  a = &gpr[argn];
+		}
 	      argx = argn + FFI_ALIGN (z, 8) / 8;
 	      if (named && argn < 16)
 		{
 		  int size_mask = ffi_struct_float_mask (ty, 0);
-		  int argn_mask = (0xffff00 >> argn) & 0xff00;
+		  /* The mask has one bit per 4-byte word of the struct, and
+		     word I is in argument slot ARGN + I / 2; only slots below
+		     16 have FP registers.  */
+		  int nwords = 2 * (16 - argn);
+		  int argn_mask = (nwords >= 8 ? 0xff : (1 << nwords) - 1) << 8;
 
 		  /* Eliminate fp registers off the end.  */
 		  size_mask = (size_mask & 0xff) | (size_mask & argn_mask);
