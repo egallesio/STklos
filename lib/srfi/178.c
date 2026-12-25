@@ -222,9 +222,10 @@ DEFINE_PRIMITIVE("make-bitvector", make_bitvector, subr12, (SCM len, SCM bit)) {
   check_integer(len, "length");
   long Clen = INT_VAL(len);
   if (Clen<0) STk_error("negative bitvector size ~S", len);
-  int b = bit ? get_bit(bit) : 0;
 
-  return STk_make_bvect(Clen, MAKE_INT(b));
+  if (!bit) bit = MAKE_INT(0);
+
+  return STk_make_bvect(Clen, bit);
 }
 
 /* (bitvector ...)                        => in Scheme */
