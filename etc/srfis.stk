@@ -234,7 +234,7 @@
     ;;191  ....... withdrawn
     (192 "Port Positioning" (port-positioning) #t)
     (193 "Command line" (command-line) #t)
-    ;; 194 Random data generators
+    (194 "Random data generators")
     (195 "Multiple-value boxes" (multiple-value-boxes) #t)
     (196 "Range Objects" (ranges))
     ;; 197  Pipeline Operators
