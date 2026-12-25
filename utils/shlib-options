@@ -132,6 +132,7 @@ case $os in
       SH_LOADER="$LD"
       SH_SUFFIX='so'
       SH_LIB_SUFFIX='so'
+      SH_MAIN_LOAD_FLAGS="-rdynamic"
       ;;
   OSF*)
       OS=OSF
