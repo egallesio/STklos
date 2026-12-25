@@ -197,7 +197,7 @@ SCM STk_make_bvect(long len, SCM init) {
   BVECTOR_LENGTH(z) = len;
 
   if (init && (init == MAKE_INT(1) || init == STk_true))
-    memset(&BVECTOR_DATA(z)[0],0xff,size);
+    memset(&BVECTOR_DATA(z)[0],0xff,size * sizeof(uint_fast8_t));
 
   return z;
 }
