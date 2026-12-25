@@ -36,6 +36,7 @@
         %guess-pathname
         %stklos-conf-dir
         %stklos-conf-file
+        %special-requires
         %try-load-conditions
         %do-include
         %require)
@@ -62,6 +63,14 @@
 
 (define (%stklos-conf-file name)
   (make-path (%stklos-conf-dir) name))
+
+
+;; %special-requires is used by require/provide, when importing module
+;; XX which is implemented in file "YY.stk". In this case, we must have
+;; a line ("XX" . "YY") in %special-requires
+;;
+;; Useful to implement library (srfi N xx) in file "srfi/N.stk"
+(define %special-requires (make-parameter '()))
 
 #|
 <doc EXT build-path-from-shell-variable
@@ -241,6 +250,7 @@ doc>
 ; Try to guess the full pathname of a scheme file using *load-path* and
 ; *load-suffix*
 ;=============================================================================
+(define *start-with-path-indication* (string->regexp  "^\\.?\\.?/"))
 
 (define (%guess-pathname fn paths suffixes)
 
@@ -271,8 +281,8 @@ doc>
   (unless (string? fn)
     (error '%guess-pathname "path must be a string (it was ~s)" fn))
 
-  (if (regexp-match "^\.?\.?/" fn)
-      ;; fn starts with "./" "../" "/" 
+  (if (regexp-match *start-with-path-indication* fn)
+      ;; fn starts with "./" "../" "/"
       (or (try fn)         ;                    ;; Try to load file as given by user
           (try-load-with-suffixes fn suffixes)) ;; Try to add a suffix
       ;; Not a file which starts with './' '../' or '/'. Use the path
@@ -394,14 +404,16 @@ doc>
 (define-parameter warning-when-not-provided #t)  ;; FIXME: document it
 (define-parameter provided-list '())             ;; the list of provided files
 
-(define (%normalize-require-provide who spec)
-  ;; Verify that spec is a string
-  (unless  (string? spec) (error who "bad string ~S" spec))
-  ;; If it is of the form "srfi-NNN", replace it by "srfi/NNN"
-  (let ((match (regexp-match"^srfi-([1-9][0-9]*)$" spec)))  ;; Not SRFI 0
-    (if match
-        (format "srfi/~a" (cadr match))
-        spec)))
+(define %normalize-require-provide
+  (let ((srfi-regexp (string->regexp "^srfi-([1-9][0-9]*)$")))
+    (lambda (who spec)
+      ;; Verify that spec is a string
+      (unless  (string? spec) (error who "bad string ~S" spec))
+      ;; If it is of the form "srfi-NNN", replace it by "srfi/NNN"
+      (let ((match (regexp-match srfi-regexp spec)))  ;; Not SRFI 0
+        (if match
+            (format "srfi/~a" (cadr match))
+            spec)))))
 
 #|
 <doc EXT require provide require/provide provided?
@@ -453,11 +465,12 @@ doc>
   (let ((spec (%normalize-require-provide 'provided? what)))
     (and (member spec (provided-list)) #t)))
 
-
 (define (require/provide what)
-  (let ((spec (%normalize-require-provide 'require/provide what)))
+  (let* ((spec (%normalize-require-provide 'require/provide what))
+         (real (let ((f (assoc spec (%special-requires))))
+                 (if f (cdr f) spec))))
     (unless (member spec (provided-list))
-      (%load spec (load-path) (load-suffixes) #f)
+      (%load real (load-path) (load-suffixes) #f)
       (provided-list (cons spec (provided-list))))
     spec))
 
