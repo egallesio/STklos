@@ -18,7 +18,7 @@ do
   case $opt in
      CC=*)        HAS_CC=1 ;;
      CFLAGS=*)    HAS_CFLAGS=1;;
-     LDLAGS=*)    HAS_LDLAGS=1;;
+     LDFLAGS=*)   HAS_LDFLAGS=1;;
      CPPFLAGS=*)  HAS_CPPFLAGS=1;;
      --docdir=*)  DOCDIR=${docdir};;
      --pdfdir=*)  PDFDIR=${pdfdir};;
@@ -566,7 +566,7 @@ do
 done
 
 # c.link property
-for arg in ${CC} ${LDLAGS} ${GMPLIB} ${PCRE2LIB} ${FFILIB} ${GCLIB} -lm
+for arg in ${CC} ${LDFLAGS} ${GMPLIB} ${PCRE2LIB} ${FFILIB} ${GCLIB} -lm
 do
     C_LINK="${C_LINK}\\\"${arg}\\\" "
 done
