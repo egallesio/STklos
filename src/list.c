@@ -143,7 +143,7 @@ SCM STk_C_make_list(int n, SCM init)
     vm_thread_t *vm = STk_get_current_vm();
     register size_t index = sizeof(struct cons_obj) / sizeof(SCM);
     SCM ptr, start, next = STk_nil;
-    SCM pool = vm->cell_pool[index];
+    SCM pool = vm? vm->cell_pool[index] : NULL;
 
     // Initialize start from a previous call to STk_C_make_list, if possible.
     // Otherwise call the special GC function
@@ -162,10 +162,12 @@ SCM STk_C_make_list(int n, SCM init)
       ptr = next;
     }
 
-    vm->cell_pool[index] = next;
+    if (vm) {
+      vm->cell_pool[index] = next;
 
-    if (STk_count_allocations)
-      STk_vm_inc_allocs(vm, n * sizeof(struct cons_obj));
+      if (STk_count_allocations)
+        STk_vm_inc_allocs(vm, n * sizeof(struct cons_obj));
+    }
     return start;
   }
 }
@@ -609,29 +611,37 @@ doc>
  */
 SCM STk_append2(SCM l1, SCM l2)
 {
-  register SCM prev, tmp, l;
-  SCM res;
+  int n;
+  SCM type = STk_list_type_and_length(l1, &n);
 
-  if (NULLP(l1)) return l2;
-  if (!CONSP(l1)) goto Error;
+  if (type == STk_nil) { /* proper list */
 
-  prev = res = STk_nil;
-  for (l = l1; ; l = CDR(l)) {
-    if (NULLP(l)) break;
-    if (!CONSP(l)) goto Error;
-    tmp = STk_cons(CAR(l), STk_nil);
+    if (NULLP(l1)) return l2;
 
-    if (res == STk_nil) {
-      prev = res = tmp;
-    } else {
-      CDR(prev) = tmp;
-      prev = tmp;
+    SCM res = STk_C_make_list(n, STk_false);
+
+    register SCM ptr = res;
+
+    while(CONSP(CDR(ptr))) {
+      CAR(ptr) = CAR(l1);
+
+      ptr = CDR(ptr);
+      l1  = CDR(l1);
     }
+    CAR(ptr) = CAR(l1);
+    CDR(ptr) = l2;
+    return res;
   }
-  CDR(prev) = l2;
-  return res;
-Error:
-  error_bad_list(l1);
+
+  if (type == NULL) error_bad_list(l1);
+
+  if (CONSP(type))  error_circular_list(l1);
+
+  /* We went through all possibilities for the return value of
+     STk_list_type_and_length, so type is certainly the last CDR,
+     and the list is improper: */
+  error_improper_list(l1);
+
   return STk_void; /* never reached */
 }
 
